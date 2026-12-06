@@ -150,7 +150,7 @@ Singleton {
 
     trySaveToHistory(data, notification);
 
-    if (root.doNotDisturb || PowerProfileService.ecoMode)
+    if (root.doNotDisturb)
       return;
 
     // Check if this is a replacement notification
@@ -1150,7 +1150,7 @@ Singleton {
     if (!Settings.data.notifications.enableMediaToast || !mediaToastInitialized)
     return;
 
-    if (doNotDisturb || PowerProfileService.ecoMode)
+    if (doNotDisturb)
     return;
 
     // Re-evaluate player identity here to handle race conditions where
