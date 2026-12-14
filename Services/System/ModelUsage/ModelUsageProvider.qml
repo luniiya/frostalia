@@ -35,6 +35,11 @@ Item {
   property int totalSessions: 0
   property var modelUsage: ({})
 
+  // Panel columns, see Helpers/ModelUsageLogic.js. One for most providers; Claude has
+  // one per account and sets totals to the combined numbers.
+  property var columns: [ModelUsageLogic.providerColumn(root)]
+  property var totals: null
+
   function refresh() {
   }
 

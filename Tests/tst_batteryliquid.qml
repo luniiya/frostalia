@@ -100,6 +100,78 @@ TestCase {
     verify(BatteryLiquid.waveItemY(0.8, 40, a) < BatteryLiquid.waveItemY(0.2, 40, a));
   }
 
+  function test_markerY_matchesTheLiquidSurface() {
+    var a = BatteryLiquid.waveAmplitude(54, 112);
+    // A marker sits where the wave's resting surface would be at that level
+    fuzzyCompare(BatteryLiquid.markerY(40, 112, a), BatteryLiquid.waveItemY(0.4, 112, a) + BatteryLiquid.surfaceOffset(a), 0.001);
+    verify(BatteryLiquid.markerY(80, 112, a) < BatteryLiquid.markerY(20, 112, a));
+  }
+
+  function test_markerY_staysInsideTheContainer() {
+    var a = BatteryLiquid.waveAmplitude(54, 112);
+    compare(BatteryLiquid.markerY(0, 112, a), 112);
+    compare(BatteryLiquid.markerY(100, 112, a), 0);
+    compare(BatteryLiquid.markerY(-20, 112, a), 112);
+    compare(BatteryLiquid.markerY(150, 112, a), 0);
+    // Near the top it is not snapped to full like the liquid is
+    verify(BatteryLiquid.markerY(97, 112, a) > 0);
+  }
+
+  function test_markerY_keepsTheRingVisibleAtTheEnds() {
+    // Regression: a pace of 0 (the last day of a weekly limit) put the ring at the very
+    // bottom, where the capsule closes to a point and the ring shrank to nothing
+    var a = BatteryLiquid.waveAmplitude(54, 112);
+    var bottom = BatteryLiquid.markerY(0, 112, a, 27);
+    var top = BatteryLiquid.markerY(100, 112, a, 27);
+    fuzzyCompare(BatteryLiquid.markerRing(bottom, 54, 112, 27).rx, 27 * 0.6, 0.001);
+    fuzzyCompare(BatteryLiquid.markerRing(top, 54, 112, 27).rx, 27 * 0.6, 0.001);
+    fuzzyCompare(top, 112 - bottom, 0.001);
+    // Levels on the straight part are not moved
+    compare(BatteryLiquid.markerY(50, 112, a, 27), BatteryLiquid.markerY(50, 112, a));
+  }
+
+  function test_markerEndMargin_scalesWithTheRadius() {
+    compare(BatteryLiquid.markerEndMargin(0), 0);
+    compare(BatteryLiquid.markerEndMargin(undefined), 0);
+    fuzzyCompare(BatteryLiquid.markerEndMargin(27), 27 * 0.2, 0.001);
+  }
+
+  function test_wallInset_followsTheRoundedEnds() {
+    // 54x112 capsule, radius 27: straight sides between y 27 and 85
+    compare(BatteryLiquid.wallInset(56, 54, 112, 27), 0);
+    compare(BatteryLiquid.wallInset(27, 54, 112, 27), 0);
+    compare(BatteryLiquid.wallInset(0, 54, 112, 27), 27);
+    compare(BatteryLiquid.wallInset(112, 54, 112, 27), 27);
+    fuzzyCompare(BatteryLiquid.wallInset(10, 54, 112, 27), 27 - Math.sqrt(27 * 27 - 17 * 17), 0.001);
+    compare(BatteryLiquid.wallInset(10, 54, 112, 27), BatteryLiquid.wallInset(102, 54, 112, 27));
+    // Outside the container it is clamped to the ends
+    compare(BatteryLiquid.wallInset(-5, 54, 112, 27), 27);
+  }
+
+  function test_markerRing_spansWallToWall() {
+    // Straight part of a 54x112 capsule: the full width, centred
+    var r = BatteryLiquid.markerRing(56, 54, 112, 27);
+    compare(r.cx, 27);
+    compare(r.rx, 27);
+    fuzzyCompare(r.ry, 27 * 0.28, 0.001);
+  }
+
+  function test_markerRing_shrinksThroughTheRoundedEnds() {
+    var mid = BatteryLiquid.markerRing(56, 54, 112, 27);
+    var low = BatteryLiquid.markerRing(100, 54, 112, 27);
+    verify(low.rx < mid.rx && low.ry < mid.ry);
+    fuzzyCompare(low.rx, 27 - BatteryLiquid.wallInset(100, 54, 112, 27), 0.001);
+    compare(BatteryLiquid.markerRing(112, 54, 112, 27).rx, 0);
+  }
+
+  function test_markerSubmerged_underTheLiquidOnly() {
+    verify(BatteryLiquid.markerSubmerged(30, 60, true));
+    verify(!BatteryLiquid.markerSubmerged(70, 60, true));
+    verify(!BatteryLiquid.markerSubmerged(60, 60, true));
+    // No liquid drawn yet: the marker is on the empty container
+    verify(!BatteryLiquid.markerSubmerged(30, 60, false));
+  }
+
   function test_waveAmplitude_ignoresContainerLength() {
     // a taller container must not get taller waves
     compare(BatteryLiquid.waveAmplitude(28, 46), BatteryLiquid.waveAmplitude(28, 90));

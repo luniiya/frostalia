@@ -180,130 +180,527 @@ TestCase {
     compare(r.sessions, 1);
   }
 
-  function test_parseClaudeStats() {
-    var days = [];
-    for (var i = 1; i <= 9; i++)
-      days.push({
-                  date: "2026-01-0" + i,
-                  messageCount: i
-                });
-    var r = ModelUsage.parseClaudeStats(JSON.stringify({
-                                                         dailyModelTokens: [
-                                                           {
-                                                             date: "2026-01-09",
-                                                             tokensByModel: {
-                                                               a: 10,
-                                                               b: 5
-                                                             }
-                                                           }
-                                                         ],
-                                                         dailyActivity: days,
-                                                         modelUsage: {
-                                                           a: {
-                                                             inputTokens: 1
-                                                           }
-                                                         },
-                                                         totalMessages: 99,
-                                                         totalSessions: 7
-                                                       }), "2026-01-09");
-    compare(r.todayTotalTokens, 15);
-    compare(r.recentDays.length, 7);
-    compare(r.recentDays[0].messageCount, 3);
-    compare(r.totalPrompts, 99);
-    compare(r.totalSessions, 7);
-  }
-
-  function test_parseClaudeStats_noToday() {
-    var r = ModelUsage.parseClaudeStats("{}", "2026-01-09");
-    compare(r.todayTotalTokens, 0);
-    compare(r.recentDays.length, 0);
-  }
-
-  function test_claudeCredentialsAndTier() {
-    var c = ModelUsage.parseClaudeCredentials(JSON.stringify({
-                                                               claudeAiOauth: {
-                                                                 accessToken: "t",
-                                                                 expiresAt: 5000,
-                                                                 subscriptionType: "pro",
-                                                                 rateLimitTier: "default_claude_max_20x"
-                                                               }
-                                                             }));
-    compare(c.accessToken, "t");
-    compare(c.expiresAtMs, 5000);
-    compare(ModelUsage.claudeTierLabel(c.subscriptionType, c.rateLimitTier), "Max 20x");
-    compare(ModelUsage.claudeTierLabel("pro", ""), "Pro");
+  function test_claudeTierLabel() {
+    compare(ModelUsage.claudeTierLabel("max", "default_claude_max_20x"), "Max 20x");
+    compare(ModelUsage.claudeTierLabel("pro", "default_claude_ai"), "Pro");
     compare(ModelUsage.claudeTierLabel("", ""), "");
-    verify(ModelUsage.claudeTokenExpired("t", 5000, 6000));
-    verify(!ModelUsage.claudeTokenExpired("t", 5000, 4000));
-    verify(!ModelUsage.claudeTokenExpired("t", 0, 4000));
-    verify(ModelUsage.claudeTokenExpired("", 0, 4000));
   }
 
-  function test_parseClaudeOAuthUsage() {
-    var r = ModelUsage.parseClaudeOAuthUsage({
-                                               seven_day: {
-                                                 utilization: 40,
-                                                 resets_at: "2026-01-08T00:00:00Z"
-                                               },
-                                               five_hour: {
-                                                 utilization: 0.1,
-                                                 resets_at: null
-                                               }
-                                             });
-    fuzzyCompare(r.primary.percent, 0.4, 1e-9);
-    compare(r.primary.kind, "weekly");
-    compare(r.primary.resetAt, "2026-01-08T00:00:00.000Z");
-    fuzzyCompare(r.secondary.percent, 0.1, 1e-9);
-    compare(r.secondary.kind, "session");
-    compare(ModelUsage.parseClaudeOAuthUsage({}), null);
-  }
+  // --- pace (daily budget for windows of 2 days or more) ---
 
-  function test_parseClaudeOAuthUsage_sessionOnly() {
-    var r = ModelUsage.parseClaudeOAuthUsage({
-                                               five_hour: {
-                                                 utilization: 55
-                                               }
-                                             });
-    fuzzyCompare(r.primary.percent, 0.55, 1e-9);
-    compare(r.primary.kind, "session");
-    compare(r.secondary.percent, -1);
-  }
+  readonly property real day: 24 * 3600000
+  readonly property real now: Date.UTC(2026, 11, 12, 12, 0, 0)
 
-  function test_limitsCacheRoundTrip() {
-    var primary = {
-      percent: 0.4,
-      resetAt: "2026-01-08T00:00:00.000Z",
+  // Weekly limit used `percent`, on day `dayNumber` (1-7) of its window
+  function weekly(percent, dayNumber) {
+    // Half a day into day `dayNumber`
+    var reset = now + (7 - (dayNumber - 1) - 0.5) * day;
+    return {
+      percent: percent,
+      resetAt: new Date(reset).toISOString(),
       kind: "weekly",
       params: {}
     };
-    var secondary = {
-      percent: 0.1,
-      resetAt: "",
+  }
+
+  function test_limitPace_weekly_data() {
+    // Day 3: allowed 3/7 = 42.9%; "under" at 2 days' worth (28.6%) below that, i.e. <= 14.3%
+    return [
+          {
+            tag: "over",
+            l: weekly(0.5, 3),
+            e: "over"
+          },
+          {
+            tag: "on",
+            l: weekly(0.3, 3),
+            e: "on"
+          },
+          {
+            tag: "under",
+            l: weekly(0.1, 3),
+            e: "under"
+          },
+          {
+            tag: "under boundary",
+            l: weekly(1 / 7, 3),
+            e: "under"
+          },
+          {
+            tag: "day 1 counts in full",
+            l: weekly(0.14, 1),
+            e: "on"
+          },
+          {
+            tag: "day 1 over",
+            l: weekly(0.2, 1),
+            e: "over"
+          },
+          {
+            tag: "full",
+            l: weekly(1, 7),
+            e: "full"
+          },
+          {
+            tag: "last day nearly full is on",
+            l: weekly(0.95, 7),
+            e: "on"
+          }
+        ];
+  }
+
+  function test_limitPace_weekly(d) {
+    compare(ModelUsage.limitPace(d.l, now).status, d.e);
+  }
+
+  function test_limitPace_allowed() {
+    fuzzyCompare(ModelUsage.limitPace(weekly(0.3, 3), now).allowed, 300 / 7, 0.001);
+  }
+
+  function test_limitPace_shortWindow() {
+    var session = {
+      percent: 0.89,
+      resetAt: new Date(now + 3600000).toISOString(),
       kind: "session",
       params: {}
     };
-    var c = ModelUsage.parseLimitsCache(ModelUsage.serializeLimitsCache(primary, secondary, 1234));
-    compare(c.fetchedAtMs, 1234);
-    compare(c.primary, primary);
-    compare(c.secondary, secondary);
+    compare(ModelUsage.limitPace(session, now).status, "on");
+    compare(ModelUsage.limitPace(session, now).allowed, -1);
+    session.percent = 0.9;
+    compare(ModelUsage.limitPace(session, now).status, "over");
+    session.percent = 1;
+    compare(ModelUsage.limitPace(session, now).status, "full");
   }
 
-  function test_parseLimitsCache_invalid() {
-    compare(ModelUsage.parseLimitsCache(""), null);
-    compare(ModelUsage.parseLimitsCache("{broken"), null);
-    compare(ModelUsage.parseLimitsCache(JSON.stringify({
-                                                         primary: {},
-                                                         secondary: {}
-                                                       })), null);
+  function test_limitPace_noReset() {
+    var l = weekly(0.95, 1);
+    l.resetAt = "";
+    compare(ModelUsage.limitPace(l, now).status, "over");
+    compare(ModelUsage.limitPace(ModelUsage.emptyLimit("weekly"), now).status, "unknown");
   }
 
-  function test_retryDelayMs() {
-    var now = Date.UTC(2026, 0, 1, 12, 0, 0);
-    compare(ModelUsage.retryDelayMs("120", now, 60000), 120000);
-    compare(ModelUsage.retryDelayMs("5", now, 60000), 60000);
-    compare(ModelUsage.retryDelayMs("", now, 60000), 60000);
-    compare(ModelUsage.retryDelayMs(null, now, 60000), 60000);
-    compare(ModelUsage.retryDelayMs(new Date(now + 600000).toUTCString(), now, 60000), 600000);
+  function test_limitDurationMs() {
+    compare(ModelUsage.limitDurationMs({
+                                         kind: "session"
+                                       }), 5 * 3600000);
+    compare(ModelUsage.limitDurationMs({
+                                         kind: "scoped"
+                                       }), 7 * day);
+    compare(ModelUsage.limitDurationMs({
+                                         kind: "window",
+                                         params: {
+                                           hours: 3
+                                         }
+                                       }), 3 * 3600000);
+    compare(ModelUsage.limitDurationMs({
+                                         kind: "budget"
+                                       }), 0);
+    compare(ModelUsage.limitDurationMs({
+                                         kind: "session",
+                                         durationMs: 42
+                                       }), 42);
+  }
+
+  function test_rollStaleLimit_weekly() {
+    var l = weekly(0.6, 1);
+    l.resetAt = new Date(now - 2 * day).toISOString();
+    l.severity = "high";
+    var r = ModelUsage.rollStaleLimit(l, now);
+    compare(r.percent, 0);
+    verify(r.stale);
+    compare(r.severity, "normal");
+    compare(r.resetAt, new Date(now + 5 * day).toISOString());
+    // The original is left alone
+    compare(l.percent, 0.6);
+  }
+
+  function test_rollStaleLimit_session() {
+    var l = {
+      percent: 1,
+      resetAt: new Date(now - 60000).toISOString(),
+      kind: "session",
+      params: {}
+    };
+    var r = ModelUsage.rollStaleLimit(l, now);
+    compare(r.percent, 0);
+    compare(r.resetAt, "");
+    // Not yet reset: unchanged
+    var fresh = weekly(0.4, 2);
+    compare(ModelUsage.rollStaleLimit(fresh, now), fresh);
+  }
+
+  function test_limitView_vendorSeverity() {
+    var l = weekly(0.1, 3);
+    compare(ModelUsage.limitView(l, now).status, "under");
+    l.severity = "high";
+    compare(ModelUsage.limitView(l, now).status, "over");
+    l.severity = "critical";
+    compare(ModelUsage.limitView(l, now).status, "full");
+    // A worse pace is not softened by a calm vendor
+    var over = weekly(0.9, 2);
+    over.severity = "normal";
+    compare(ModelUsage.limitView(over, now).status, "over");
+  }
+
+  function test_limitView_stale() {
+    var l = weekly(0.9, 1);
+    l.resetAt = new Date(now - 1000).toISOString();
+    var v = ModelUsage.limitView(l, now);
+    compare(v.percent, 0);
+    verify(v.stale);
+    // Day 1 of the new week: nothing used is on pace, there is no 2-day slack yet
+    compare(v.status, "on");
+  }
+
+  function test_limitCountdown_data() {
+    return [
+          {
+            tag: "days",
+            percent: 1,
+            inMs: (44 * 3600 + 59 * 60) * 1000,
+            e: ["01d", "20h", "59m", "00s"]
+          },
+          {
+            tag: "hours",
+            percent: 1,
+            inMs: (3 * 3600 + 7 * 60 + 30) * 1000,
+            e: ["03h", "07m", "30s"]
+          },
+          {
+            tag: "whole hours keep minutes",
+            percent: 1,
+            inMs: 2 * 3600 * 1000,
+            e: ["02h", "00m", "00s"]
+          },
+          {
+            tag: "minutes",
+            percent: 1,
+            inMs: (49 * 60 + 5) * 1000,
+            e: ["49m", "05s"]
+          },
+          {
+            tag: "last seconds",
+            percent: 1,
+            inMs: 12000,
+            e: ["12s"]
+          },
+          {
+            tag: "partial second rounds up",
+            percent: 1,
+            inMs: 400,
+            e: ["01s"]
+          },
+          {
+            tag: "reads 0% left",
+            percent: 0.996,
+            inMs: 60000,
+            e: ["01m", "00s"]
+          },
+          {
+            tag: "something left",
+            percent: 0.99,
+            inMs: 60000,
+            e: []
+          },
+          {
+            tag: "reset passed",
+            percent: 1,
+            inMs: -1000,
+            e: []
+          }
+        ];
+  }
+
+  function test_limitCountdown(d) {
+    var view = {
+      percent: d.percent,
+      resetAt: new Date(now + d.inMs).toISOString()
+    };
+    compare(ModelUsage.limitCountdown(view, now), d.e);
+  }
+
+  function test_limitCountdown_unknown() {
+    compare(ModelUsage.limitCountdown(null, now), []);
+    compare(ModelUsage.limitCountdown({
+                                        percent: 1,
+                                        resetAt: ""
+                                      }, now), []);
+    compare(ModelUsage.limitCountdown({
+                                        percent: -1,
+                                        resetAt: new Date(now + 60000).toISOString()
+                                      }, now), []);
+  }
+
+  function test_gaugeLevels_liquidIsWhatIsLeft() {
+    // Nothing used: a full capsule
+    compare(ModelUsage.gaugeLevels(ModelUsage.limitView(weekly(0, 1), now)).left, 100);
+    fuzzyCompare(ModelUsage.gaugeLevels(ModelUsage.limitView(weekly(0.39, 2), now)).left, 61, 0.001);
+    compare(ModelUsage.gaugeLevels(ModelUsage.limitView(weekly(1, 5), now)).left, 0);
+  }
+
+  function test_gaugeLevels_weeklyPaceLine() {
+    // Day 2: 2/7 may be used, so 5/7 should still be left
+    var levels = ModelUsage.gaugeLevels(ModelUsage.limitView(weekly(0.39, 2), now));
+    fuzzyCompare(levels.pace, 500 / 7, 0.001);
+    // Liquid below the line: ahead of pace
+    verify(levels.left < levels.pace);
+    var calm = ModelUsage.gaugeLevels(ModelUsage.limitView(weekly(0.31, 6), now));
+    verify(calm.left > calm.pace);
+  }
+
+  function test_gaugeLevels_noPaceLineForSessionOrFull() {
+    var session = {
+      percent: 0.75,
+      resetAt: new Date(now + 2 * 3600000).toISOString(),
+      kind: "session",
+      params: {}
+    };
+    var levels = ModelUsage.gaugeLevels(ModelUsage.limitView(session, now));
+    compare(levels.left, 25);
+    compare(levels.pace, -1);
+    compare(ModelUsage.gaugeLevels(ModelUsage.limitView(weekly(1, 3), now)).pace, -1);
+  }
+
+  function test_gaugeLevels_unknown() {
+    compare(ModelUsage.gaugeLevels(ModelUsage.limitView(null, now)).left, -1);
+    compare(ModelUsage.gaugeLevels(ModelUsage.limitView(null, now)).pace, -1);
+    compare(ModelUsage.gaugeLevels(null).left, -1);
+  }
+
+  function test_formatCost_data() {
+    return [
+          {
+            tag: "zero",
+            v: 0,
+            e: "$0.00"
+          },
+          {
+            tag: "cents",
+            v: 1.754,
+            e: "$1.75"
+          },
+          {
+            tag: "tens",
+            v: 13.24,
+            e: "$13.2"
+          },
+          {
+            tag: "hundreds",
+            v: 344.4,
+            e: "$344"
+          },
+          {
+            tag: "thousands",
+            v: 1100,
+            e: "$1.1K"
+          },
+          {
+            tag: "missing",
+            v: undefined,
+            e: "$0.00"
+          }
+        ];
+  }
+
+  function test_formatCost(d) {
+    compare(ModelUsage.formatCost(d.v), d.e);
+  }
+
+  // --- Claude accounts (output of Scripts/python/src/model-usage/claude-usage.py) ---
+
+  function tokens(today, week, month) {
+    return {
+      today: today,
+      week: week,
+      month: month,
+      todayCost: 1.5,
+      weekCost: 20,
+      monthCost: 150,
+      daily: [0, 1, 2, 3, today, 0, 0],
+      dailyCost: [0, 0.1, 0.2, 0.3, 1.5, 0, 0],
+      models: {
+        "claude-opus-5-5": week - 10,
+        "claude-haiku-5-5": 10,
+        "<synthetic>": 0
+      }
+    };
+  }
+
+  function report() {
+    return {
+      weekStart: "2026-12-07",
+      today: "2026-12-11",
+      priced: true,
+      accounts: [
+        {
+          id: "luk",
+          active: true,
+          plan: "pro",
+          tier: "default_claude_ai",
+          status: "",
+          fetchedAtMs: 1000,
+          limits: [
+            {
+              kind: "session",
+              group: "session",
+              model: "",
+              percent: 63,
+              resetAt: "2026-12-12T14:40:00.369783+00:00",
+              severity: "normal"
+            },
+            {
+              kind: "weekly_all",
+              group: "weekly",
+              model: "",
+              percent: 36,
+              resetAt: "2026-12-17T23:00:00+00:00",
+              severity: "normal"
+            }
+          ],
+          tokens: tokens(5000, 20000, 90000)
+        },
+        {
+          id: "narpwa",
+          active: false,
+          plan: "max",
+          tier: "default_claude_max_5x",
+          status: "expired",
+          fetchedAtMs: 500,
+          limits: [
+            {
+              kind: "weekly_scoped",
+              group: "weekly",
+              model: "Fable",
+              percent: 80,
+              resetAt: "2026-12-14T15:00:00+00:00",
+              severity: "high"
+            }
+          ],
+          tokens: tokens(0, 1000, 2000)
+        }
+      ],
+      total: tokens(5000, 21000, 92000)
+    };
+  }
+
+  function test_claudeLimit() {
+    var r = report();
+    var session = ModelUsage.claudeLimit(r.accounts[0].limits[0]);
+    compare(session.kind, "session");
+    fuzzyCompare(session.percent, 0.63, 1e-9);
+    compare(session.resetAt, "2026-12-12T14:40:00.370Z");
+    compare(ModelUsage.claudeLimit(r.accounts[0].limits[1]).kind, "weekly");
+    var scoped = ModelUsage.claudeLimit(r.accounts[1].limits[0]);
+    compare(scoped.kind, "scoped");
+    compare(scoped.params.model, "Fable");
+    compare(scoped.severity, "high");
+  }
+
+  function test_claudeColumns() {
+    var cols = ModelUsage.claudeColumns(report());
+    compare(cols.length, 2);
+    compare(cols[0].title, "luk");
+    compare(cols[0].subtitle, "Pro");
+    verify(cols[0].active);
+    compare(cols[0].limits.length, 2);
+    compare(cols[0].tiles.map(t => t.value), ["5.0K", "20.0K", "90.0K"]);
+    compare(cols[0].tiles.map(t => t.detail), ["$1.50", "$20.0", "$150"]);
+    compare(cols[0].tiles[1].label, "model-usage.period.week");
+    compare(cols[0].chart.dates[0], "2026-12-07");
+    compare(cols[0].chart.dates[6], "2026-12-13");
+    compare(cols[0].chart.todayIndex, 4);
+    compare(cols[0].chart.values[4], 5000);
+    compare(cols[0].chart.details[4], "$1.50");
+    // Zero-token models are left out, biggest first
+    compare(cols[0].models.map(m => m.name), ["Opus 5.5", "Haiku 5.5"]);
+    compare(cols[1].subtitle, "Max 5x");
+    compare(cols[1].status, "expired");
+    verify(!cols[1].active);
+    compare(ModelUsage.claudeColumns(null), []);
+  }
+
+  function test_claudeColumns_unpriced() {
+    var r = report();
+    r.priced = false;
+    var cols = ModelUsage.claudeColumns(r);
+    compare(cols[0].tiles[0].detail, "");
+    compare(cols[0].chart.details[4], "");
+  }
+
+  function test_claudeTotals() {
+    var t = ModelUsage.claudeTotals(report());
+    compare(t.tiles.map(x => x.value), ["5.0K", "21.0K", "92.0K"]);
+    compare(t.models[0].name, "Opus 5.5");
+    // One account: its column already says it all
+    var single = report();
+    single.accounts.pop();
+    compare(ModelUsage.claudeTotals(single), null);
+  }
+
+  function test_claudeActiveLimits() {
+    var r = report();
+    var l = ModelUsage.claudeActiveLimits(r);
+    fuzzyCompare(l.primary.percent, 0.36, 1e-9);
+    fuzzyCompare(l.secondary.percent, 0.63, 1e-9);
+    // The active account is used even when it is not first
+    r.accounts[0].active = false;
+    r.accounts[1].active = true;
+    l = ModelUsage.claudeActiveLimits(r);
+    compare(l.primary.percent, -1);
+    compare(l.secondary.percent, -1);
+    compare(ModelUsage.claudeActiveLimits(null).primary.percent, -1);
+  }
+
+  function test_providerColumn() {
+    var col = ModelUsage.providerColumn({
+                                          providerId: "codex",
+                                          providerName: "Codex",
+                                          tierLabel: "chatgpt",
+                                          hasLocalStats: true,
+                                          todayPrompts: 4,
+                                          todaySessions: 2,
+                                          todayTotalTokens: 1500,
+                                          primary: {
+                                            percent: 0.3,
+                                            resetAt: "",
+                                            kind: "weekly",
+                                            params: {}
+                                          },
+                                          secondary: ModelUsage.emptyLimit(""),
+                                          recentDays: [],
+                                          todayTokensByModel: {
+                                            "gpt-5": 1500
+                                          }
+                                        });
+    compare(col.title, "Codex");
+    compare(col.subtitle, "chatgpt");
+    compare(col.limits.length, 1);
+    compare(col.tiles.map(t => t.value), ["4", "2", "1.5K"]);
+    compare(col.chart, null);
+    compare(col.models.length, 1);
+  }
+
+  function test_providerColumn_noLocalStats() {
+    var col = ModelUsage.providerColumn({
+                                          providerId: "openrouter",
+                                          hasLocalStats: false,
+                                          primary: ModelUsage.emptyLimit("budget"),
+                                          secondary: ModelUsage.emptyLimit(""),
+                                          recentDays: [
+                                            {
+                                              date: "2026-12-10",
+                                              messageCount: 3
+                                            },
+                                            {
+                                              date: "2026-12-11",
+                                              messageCount: 5
+                                            }
+                                          ]
+                                        });
+    compare(col.limits.length, 0);
+    compare(col.tiles.length, 0);
+    compare(col.chart.values, [3, 5]);
+    compare(col.chart.dates[1], "2026-12-11");
   }
 
   function test_codexConfigModel() {
@@ -544,6 +941,25 @@ TestCase {
                                  statusText: ""
                                }, "usage"), "—");
     compare(ModelUsage.barText(null, "prompts"), "—");
+  }
+
+  function test_barText_rollsOverPastResets() {
+    var p = {
+      primary: {
+        percent: 0.4,
+        resetAt: new Date(now + day).toISOString(),
+        kind: "weekly"
+      },
+      secondary: {
+        percent: 1,
+        resetAt: new Date(now - 60000).toISOString(),
+        kind: "session"
+      },
+      statusText: ""
+    };
+    compare(ModelUsage.barText(p, "usage", now), "40%·0%");
+    // Without a clock the snapshot is shown as is
+    compare(ModelUsage.barText(p, "usage"), "40%·100%");
   }
 
   function test_clampIndex() {

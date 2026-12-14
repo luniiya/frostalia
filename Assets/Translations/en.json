@@ -810,9 +810,20 @@
     }
   },
   "model-usage": {
-    "all-time": "All time",
-    "cache-read": "Cache read",
-    "cache-write": "Cache write",
+    "account-status-short": {
+      "expired": "Token expired",
+      "no-credentials": "No login",
+      "rate-limited": "Rate limited",
+      "unavailable": "API down"
+    },
+    "account-status": {
+      "expired": "Token expired, showing the last known limits",
+      "no-credentials": "No saved login",
+      "rate-limited": "Rate limited, showing the last known limits",
+      "unavailable": "Usage API unavailable, showing the last known limits"
+    },
+    "active": "Active",
+    "all-accounts": "All accounts",
     "help": {
       "claude": "Run `claude auth login` to restore usage limits.",
       "codex": "Run `codex` to authenticate.",
@@ -822,8 +833,6 @@
       "rate-limited": "Anthropic limits how often usage can be checked. The last known values are kept.",
       "zen": "Check your Zen API key."
     },
-    "input": "Input",
-    "last-7-days": "Last 7 days",
     "limits": {
       "budget": "Budget (${used} / ${limit})",
       "chat": "Chat ({percent}%)",
@@ -831,6 +840,7 @@
       "completions-count": "Completions ({used}/{total})",
       "no-limit": "No spending limit",
       "premium": "Premium ({percent}%)",
+      "scoped": "{model} (7-day)",
       "secondary": "Secondary limit",
       "session": "Session (5-hour)",
       "spending": "Spending (${used} / ${limit})",
@@ -838,14 +848,26 @@
       "weekly": "Weekly (7-day)",
       "window": "{hours}h window"
     },
-    "messages": "messages",
     "no-providers": "No AI providers enabled. Enable them in Settings → System → AI usage.",
-    "output": "Output",
-    "prompts": "prompts",
-    "rate-limits": "Rate limits",
+    "pace": {
+      "full": "Limit reached",
+      "low": "Almost used up",
+      "on": "On pace",
+      "over": "Ahead of pace",
+      "under": "Room to spare"
+    },
+    "percent-left": "{percent}% left",
+    "period": {
+      "month": "Month",
+      "today": "Today",
+      "week": "Week"
+    },
+    "prompts-today": "Prompts today",
     "resets-in": "Resets in {time}",
+    "back-at": "Back at {time}",
+    "resets-at": "Resets {time}",
     "resets-now": "Resets now",
-    "sessions": "sessions",
+    "sessions-today": "Sessions today",
     "status": {
       "api-key-required": "API key required",
       "not-authenticated": "Not authenticated",
@@ -860,10 +882,9 @@
       "paid": "Paid"
     },
     "title": "AI usage",
-    "today": "Today",
     "token-count": "{count} tokens",
-    "tokens": "tokens",
-    "tooltip": "{provider} — today: {prompts} prompts, {sessions} sessions, {tokens} tokens",
+    "tokens-today": "Tokens today",
+    "updated": "Updated {time}",
     "waiting": "Waiting for data…"
   },
   "notifications": {
@@ -2125,6 +2146,8 @@
       "precache-label": "Pre-scale wallpapers",
       "random-minutes-description": "How long each random wallpaper stays up.",
       "random-minutes-label": "Every",
+      "web-fps-description": "A .url file in a wallpaper folder shows that web page as the wallpaper. This caps how often the page may animate; lower uses less CPU, 0 follows the monitor's refresh rate. The page pauses behind fullscreen windows.",
+      "web-fps-label": "Web wallpaper frame rate",
       "renderer-enabled-description": "Frostalia draws the wallpaper itself, with transitions, from the folder that matches the color mode. Off, the wallpaper daemon (awww, swww or hyprpaper) draws it.",
       "renderer-enabled-label": "Draw the wallpaper in the shell",
       "ring-variant-description": "The edge of the ring transition.",

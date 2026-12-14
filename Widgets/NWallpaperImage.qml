@@ -10,7 +10,8 @@ import qs.Commons
 Item {
   id: root
 
-  // { path, thumb, color } from WallpaperPickerService
+  // { path, thumb, color, image } from WallpaperPickerService; `image` is a web
+  // wallpaper's screenshot, drawn instead of its .url file
   property var entry: null
   property bool sharp: false
   property real radius: 0
@@ -41,7 +42,7 @@ Item {
     sourceComponent: NImageRounded {
       id: full
       radius: root.radius
-      imagePath: WallpaperPicker.fileUrl(root.entry.path)
+      imagePath: WallpaperPicker.fileUrl(root.entry.image || root.entry.path)
       sourceSize: Qt.size(0, Math.ceil(root.decodeHeight * root._dpr))
       opacity: status === Image.Ready ? 1 : 0
 

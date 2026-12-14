@@ -95,7 +95,7 @@ SmartPanel {
     pickMode = mode;
     query = "";
     familyKey = "";
-    selectedPath = WallpaperService.mode === mode ? WallpaperService.getWallpaper(screen ? screen.name : "") : WallpaperService.rememberedFor(mode);
+    selectedPath = WallpaperService.mode === mode ? WallpaperService.pickedFor(screen ? screen.name : "") : WallpaperService.rememberedFor(mode);
     selectedIndex = WallpaperPicker.keepSelection(entries, selectedPath, 0);
   }
 
@@ -128,7 +128,7 @@ SmartPanel {
     pickMode = WallpaperService.mode;
     query = "";
     familyKey = "";
-    selectedPath = WallpaperService.getWallpaper(screen ? screen.name : "");
+    selectedPath = WallpaperService.pickedFor(screen ? screen.name : "");
     selectedIndex = WallpaperPicker.keepSelection(entries, selectedPath, 0);
     WallpaperPickerService.refresh();
   }

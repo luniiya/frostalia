@@ -762,6 +762,9 @@ Singleton {
       // run with sh -c after a new picture is shown, with $WALLPAPER (its path) and
       // $WALLPAPER_MODE ("light" or "dark"), e.g. to theme the terminal from it; empty for none
       property string changeCommand: "wallust run --palette \"$WALLPAPER_MODE\" \"$WALLPAPER\" && LUMEN_WALLPAPER=\"$WALLPAPER\" LUMEN_DARK_MODE=\"$WALLPAPER_MODE\" ~/.config/bin/wallust-refresh.sh"
+      // web wallpapers (.url files in the folders): frames per second the page may animate
+      // at; 0 for the monitor's refresh rate (Helpers/WebWallpaper.js)
+      property int webFps: 15
     }
 
     // brightness

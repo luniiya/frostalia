@@ -41,6 +41,55 @@ function waveItemY(fraction, containerHeight, amplitude) {
   return surface - surfaceOffset(amplitude);
 }
 
+// How far a level marker keeps from the container's ends, so its ring never shrinks
+// below 60% of the width in a rounded end (a mark at 0 or 100 would vanish otherwise)
+var markerRingMinWidth = 0.6;
+
+function markerEndMargin(radius) {
+  var r = Math.max(0, Number(radius) || 0);
+  return r * (1 - Math.sqrt(1 - markerRingMinWidth * markerRingMinWidth));
+}
+
+// y of a level marker for `percent` (0-100): where the liquid's resting surface sits at
+// that level, clamped inside the container. Uses the raw share, not fillFraction, so
+// a marker near the top is not snapped to full. With the container's corner `radius`
+// it also keeps clear of the ends (markerEndMargin), so the ring stays visible.
+function markerY(percent, containerHeight, amplitude, radius) {
+  var fraction = Math.max(0, Math.min(1, (Number(percent) || 0) / 100));
+  var surface = (containerHeight + 2 * amplitude) * (1 - fraction) - amplitude;
+  var margin = Math.min(containerHeight / 2, markerEndMargin(radius));
+  return Math.max(margin, Math.min(containerHeight - margin, surface));
+}
+
+// How far the container's wall sits in from its straight sides at height `y`: 0 along
+// the straight part, growing through the rounded ends. Lets marks start at the wall.
+function wallInset(y, width, height, radius) {
+  var r = Math.max(0, Math.min(radius, width / 2, height / 2));
+  var yy = Math.max(0, Math.min(height, y));
+  var d = yy < r ? r - yy : (yy > height - r ? yy - (height - r) : 0);
+  return r - Math.sqrt(Math.max(0, r * r - d * d));
+}
+
+// A level mark drawn as a ring around the container, seen slightly from above: an
+// ellipse centred at height `y`, wall to wall. Its front half dips toward the viewer,
+// the back half shows faintly through. Through the rounded ends the walls close in
+// and the ring shrinks with them. { cx, rx, ry }
+function markerRing(y, width, height, radius) {
+  var inset = wallInset(y, width, height, radius);
+  var rx = Math.max(0, width / 2 - inset);
+  return {
+    "cx": width / 2,
+    "rx": rx,
+    "ry": rx * 0.28
+  };
+}
+
+// Whether a level marker sits under the liquid's surface, where it is drawn as a
+// darker shade of the liquid instead of in the liquid's color on the empty part.
+function markerSubmerged(markerPercent, percent, ready) {
+  return !!ready && Number(markerPercent) < Number(percent);
+}
+
 // Closed polygon: a sine surface over `periods` wavelengths, then down and back along the bottom.
 // One wavelength is a seamless loop, so sliding the item by `wavelength` repeats the picture.
 function wavePolygon(wavelength, periods, amplitude, itemHeight, phase, stepsPerPeriod) {

@@ -45,25 +45,28 @@ Item {
   readonly property var providers: ModelUsageService.enabledProviders
   readonly property var provider: providers.length > 0 ? providers[ModelUsageLogic.clampIndex(cycleIndex, providers.length)] : null
 
-  readonly property string displayText: ModelUsageLogic.barText(provider, metric)
+  readonly property string displayText: ModelUsageLogic.barText(provider, metric, Time.now.getTime())
 
+  // Read on hover only, so it uses Date.now() rather than binding to the clock
   readonly property string tooltipText: {
     if (!provider)
       return I18n.tr("model-usage.no-providers");
-    let tip = I18n.tr("model-usage.tooltip", {
-                        "provider": provider.providerName,
-                        "prompts": provider.todayPrompts,
-                        "sessions": provider.todaySessions,
-                        "tokens": ModelUsageLogic.formatTokenCount(provider.todayTotalTokens)
-                      });
-    if (provider.primary.percent >= 0) {
-      tip += "\n" + ModelUsageService.limitLabel(provider.primary) + ": " + Math.round(provider.primary.percent * 100) + "%";
-      if (provider.secondary.percent >= 0)
-        tip += "\n" + ModelUsageService.limitLabel(provider.secondary) + ": " + Math.round(provider.secondary.percent * 100) + "%";
-    } else if (provider.statusText !== "") {
-      tip += "\n" + provider.statusText;
+    const columns = provider.columns;
+    const lines = [provider.providerName + (provider.tierLabel !== "" && columns.length < 2 ? " · " + provider.tierLabel : "")];
+    for (const c of columns) {
+      const indent = columns.length > 1 ? "  " : "";
+      if (columns.length > 1)
+        lines.push(c.title + (c.subtitle !== "" ? " · " + c.subtitle : "") + (c.active ? " · " + I18n.tr("model-usage.active") : ""));
+      for (const l of c.limits) {
+        const v = ModelUsageLogic.limitView(l, Date.now());
+        lines.push(indent + ModelUsageService.limitLabel(l) + ": " + (v.percent >= 0 ? Math.round(v.percent * 100) + "%" : "—"));
+      }
     }
-    return tip;
+    if (provider.statusText !== "")
+      lines.push(provider.statusText);
+    if (provider.todayTotalTokens > 0)
+      lines.push(I18n.tr("model-usage.tokens-today") + ": " + ModelUsageLogic.formatTokenCount(provider.todayTotalTokens));
+    return lines.join("\n");
   }
 
   readonly property real contentWidth: isBarVertical ? capsuleHeight : content.implicitWidth + Style.margin2M

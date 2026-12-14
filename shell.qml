@@ -102,6 +102,7 @@ ShellRoot {
 
         // Critical services needed for initial UI rendering
         WallpaperService.init();
+        WebWallpaperService.init();
         ImageCacheService.init();
         AppThemeService.init();
         ColorSchemeService.init();

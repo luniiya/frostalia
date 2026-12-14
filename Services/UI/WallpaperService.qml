@@ -6,6 +6,7 @@ import Quickshell
 import Quickshell.Io
 import "../../Helpers/SystemWallpaper.js" as SystemWallpaper
 import "../../Helpers/WallpaperRenderer.js" as WallpaperRenderer
+import "../../Helpers/WebWallpaper.js" as WebWallpaper
 import qs.Commons
 import qs.Services.Location
 import qs.Services.Power
@@ -19,10 +20,14 @@ import qs.Services.Power
 //   pre-scales it to each screen through ImageCacheService, and Modules/Background/
 //   WallpaperLayer.qml draws it with a transition. After SekaiPop's wallpaper manager
 //   (github.com/Blapples/SekaiPop, GPL-3.0).
+// A `.url` file in the folders is a web wallpaper (Helpers/WebWallpaper.js): WebWallpaperService
+// draws the page over the renderer, and the page's screenshot stands in for the picture
+// everywhere else, so `getWallpaper()` returns that screenshot and `rendererPath` the .url file.
 Singleton {
   id: root
 
-  // { screenName: imagePath } as last reported by the daemon or picked by the renderer
+  // { screenName: imagePath } as last reported by the daemon or picked by the renderer (a web
+  // wallpaper's screenshot)
   property var currentWallpapers: ({})
   property bool isInitialized: false
 
@@ -112,6 +117,19 @@ Singleton {
     return displayPaths[screenName] || "";
   }
 
+  // Where web wallpapers' screenshots are saved (Scripts/python/src/wallpaper/web-wallpaper.py)
+  readonly property string webSnapshotDir: Settings.cacheDir + "web-wallpaper"
+
+  // The picture that stands for a wallpaper file: a web wallpaper's screenshot, else itself
+  function imageFor(path) {
+    return WebWallpaper.imageFor(path, webSnapshotDir);
+  }
+
+  // The wallpaper file a screen shows, as the picker lists it (a web wallpaper's .url file)
+  function pickedFor(screenName) {
+    return rendererEnabled ? rendererPath : getWallpaper(screenName);
+  }
+
   // The style a change that starts now plays. Screens that switch within a moment of each
   // other get the same pick, so one change plays one transition everywhere.
   function styleForSwitch() {
@@ -177,10 +195,52 @@ Singleton {
     rendererPath = path;
     upcomingRandom = WallpaperRenderer.pickRandom(list || images, [path]);
     Logger.d("Wallpaper", "Renderer shows", path);
-    publish(path);
-    runChangeHook(path, forMode === "light" || forMode === "dark" ? forMode : mode);
-    resolveDisplays();
+    rendererMode = forMode === "light" || forMode === "dark" ? forMode : mode;
+    showImage(false);
     precacheTimer.restart();
+  }
+
+  // The color mode the picture on screen was shown for, for the change command
+  property string rendererMode: ""
+
+  // Hand rendererPath's picture to the screens, the lock screen and the change command.
+  // A web wallpaper's screenshot may not exist yet: the screens keep what they show until
+  // the helper has saved one (webSnapshotSaved). `again`: the picture's file was rewritten
+  // under the same name, so it counts as a change.
+  function showImage(again) {
+    withImage(function (image) {
+      root.publish(image);
+      root.runChangeHook(image, root.rendererMode);
+      root.resolveDisplays(again);
+    });
+  }
+
+  // Calls fn(picture) for rendererPath once its picture exists: at once for an image, after
+  // a check for a web wallpaper's screenshot. Dropped if another wallpaper is shown meanwhile.
+  function withImage(fn) {
+    const path = rendererPath;
+    const image = imageFor(path);
+    if (!WebWallpaper.isWebPath(path)) {
+      fn(image);
+      return;
+    }
+    ImageCacheService.checkFileExists(image, function (exists) {
+      if (exists && root.rendererPath === path)
+        fn(image);
+    });
+  }
+
+  // The screens' copies again (new screens, new size), once the picture exists
+  function refreshDisplays() {
+    withImage(function () {
+      root.resolveDisplays();
+    });
+  }
+
+  // WebWallpaperService: the helper saved a new screenshot of the page at `path`
+  function webSnapshotSaved(path) {
+    if (rendererEnabled && path === rendererPath)
+      showImage(true);
   }
 
   // The picture on screen, for tools outside the shell: the lock screen draws
@@ -217,12 +277,13 @@ Singleton {
     ShellState.setWallpaperRendererState(state);
   }
 
-  // Ask for each screen's copy of rendererPath; a screen switches once its copy is ready
-  function resolveDisplays() {
+  // Ask for each screen's copy of rendererPath's picture; a screen switches once its copy is
+  // ready. `again`: announce the picture as changed even if the path is the same.
+  function resolveDisplays(again) {
     if (!rendererPath || !ImageCacheService.initialized)
       return;
     const token = ++applyToken;
-    const path = rendererPath;
+    const path = imageFor(rendererPath);
     const screens = Quickshell.screens.slice();
     pendingScreens = screens.map(s => s.name);
     for (const screen of screens) {
@@ -231,17 +292,17 @@ Singleton {
       ImageCacheService.getScreenWallpaper(path, size.width, size.height, function (cached) {
         if (token !== root.applyToken)
           return;
-        root.screenReady(name, cached || path, path);
+        root.screenReady(name, cached || path, path, !!again);
       });
     }
   }
 
-  function screenReady(name, file, path) {
+  function screenReady(name, file, path, again) {
     const shown = Object.assign({}, displayPaths);
     shown[name] = file;
     displayPaths = shown;
     pendingScreens = pendingScreens.filter(s => s !== name);
-    if (currentWallpapers[name] !== path) {
+    if (currentWallpapers[name] !== path || again) {
       const map = Object.assign({}, currentWallpapers);
       map[name] = path;
       currentWallpapers = map;
@@ -305,7 +366,7 @@ Singleton {
   onZoomChanged: {
     if (!rendererEnabled || !started)
       return;
-    resolveDisplays();
+    refreshDisplays();
     precacheTimer.restart();
   }
 
@@ -315,7 +376,7 @@ Singleton {
     target: ImageCacheService
     function onInitializedChanged() {
       if (root.rendererEnabled && ImageCacheService.initialized)
-        root.resolveDisplays();
+        root.refreshDisplays();
     }
   }
 
@@ -323,7 +384,7 @@ Singleton {
     target: Quickshell
     function onScreensChanged() {
       if (root.rendererEnabled)
-        root.resolveDisplays();
+        root.refreshDisplays();
     }
   }
 
@@ -341,7 +402,7 @@ Singleton {
   FolderListModel {
     id: lightModel
     folder: root.rendererEnabled ? root.folderUrl(root.lightFolder) : ""
-    nameFilters: WallpaperRenderer.imageExtensions.map(e => "*." + e)
+    nameFilters: WallpaperRenderer.wallpaperExtensions.map(e => "*." + e)
     caseSensitive: false
     showDirs: false
     onFolderChanged: root.lightListed = false
@@ -352,7 +413,7 @@ Singleton {
   FolderListModel {
     id: darkModel
     folder: root.rendererEnabled ? root.folderUrl(root.darkFolder) : ""
-    nameFilters: WallpaperRenderer.imageExtensions.map(e => "*." + e)
+    nameFilters: WallpaperRenderer.wallpaperExtensions.map(e => "*." + e)
     caseSensitive: false
     showDirs: false
     onFolderChanged: root.darkListed = false

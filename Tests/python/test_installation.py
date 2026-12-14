@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 
@@ -120,6 +121,38 @@ chmod +x "$CARGO_TARGET_DIR/release/frostalia-$name"
             self.assertTrue((self.target / f"Tools/{name}/target/release/frostalia-{name}").is_file())
             self.assertFalse((self.target / f"Tools/{name}/target/release/cache").exists())
         self.assertFalse((self.target / ".git").exists())
+
+    def restart_signature(self, inherited=None):
+        """Restart with a fake qs; returns the signature the launched shell got."""
+        record = self.root / "qs-env"
+        self.executable("qs", f'''#!/bin/sh
+[ "$*" = "-c frostalia" ] && printf '%s' "${{HYPRLAND_INSTANCE_SIGNATURE:-unset}}" > "{record}"
+exit 0
+''')
+        runtime = self.root / "runtime"
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        for name, pid in (("aaa_stale", dead.pid), ("bbb_live", os.getpid())):
+            (runtime / "hypr" / name).mkdir(parents=True)
+            (runtime / "hypr" / name / "hyprland.lock").write_text(f"{pid}\nwayland-1\n")
+        env = dict(self.env, XDG_RUNTIME_DIR=str(runtime), WAYLAND_DISPLAY="wayland-1")
+        env.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+        if inherited:
+            env["HYPRLAND_INSTANCE_SIGNATURE"] = inherited
+        result = subprocess.run(["bash", str(self.checkout / "install.sh")],
+                                env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for _ in range(50):  # the shell is launched detached
+            if record.exists() and record.read_text():
+                return record.read_text()
+            time.sleep(0.05)
+        self.fail("qs was not launched")
+
+    def test_restart_without_env_finds_live_hyprland_instance(self):
+        self.assertEqual(self.restart_signature(), "bbb_live")
+
+    def test_restart_keeps_inherited_hyprland_signature(self):
+        self.assertEqual(self.restart_signature("from_env"), "from_env")
 
 
 if __name__ == "__main__":

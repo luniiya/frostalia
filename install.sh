@@ -83,8 +83,26 @@ if [ ! -e "$TARGET" ]; then
   fi
 fi
 
+# The running Hyprland instance: the one whose lock file names a live PID. A shell
+# started without HYPRLAND_INSTANCE_SIGNATURE (from an agent or a plain terminal
+# session) falls back to the generic workspace backend: no occupancy, wrong pills.
+hyprland_signature() {
+  local dir pid
+  for dir in "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"/hypr/*/; do
+    pid="$(head -n1 "${dir}hyprland.lock" 2>/dev/null)" || continue
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      basename "$dir"
+      return 0
+    fi
+  done
+  return 1
+}
+
 if [ "$RESTART" -eq 1 ] && [ -n "${WAYLAND_DISPLAY:-}" ]; then
   echo "Restarting frostalia..."
+  if [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && signature="$(hyprland_signature)"; then
+    export HYPRLAND_INSTANCE_SIGNATURE="$signature"
+  fi
   qs -c frostalia kill >/dev/null 2>&1 || true
   sleep 0.5
   setsid -f qs -c frostalia >/dev/null 2>&1

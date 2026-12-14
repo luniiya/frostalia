@@ -61,6 +61,12 @@ Item {
     function reset() {
       root.timerReset();
     }
+
+    // true while any mode is running or ringing, so outside tools
+    // (e.g. ~/.config/bin/todo-timer.py) only take the timer when it is free
+    function busy(): bool {
+      return root.swRunning || root.cdRunning || root.pmRunning || root.timerSoundPlaying;
+    }
   }
 
   // View mode (which tab is active in the panel)

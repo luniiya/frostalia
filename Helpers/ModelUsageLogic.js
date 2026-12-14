@@ -154,42 +154,6 @@ function countTodayHistory(content, dayStartMs, timeField, timeScale, sessionFie
   };
 }
 
-// ~/.claude/stats-cache.json
-function parseClaudeStats(content, today) {
-  var data = JSON.parse(content);
-  var todayEntry = (data.dailyModelTokens || []).find(function (d) {
-    return d.date === today;
-  });
-  var byModel = (todayEntry && todayEntry.tokensByModel) || {};
-  var daily = data.dailyActivity || [];
-  return {
-    "todayTokensByModel": byModel,
-    "todayTotalTokens": sumValues(byModel),
-    "recentDays": daily.slice(-7),
-    "modelUsage": data.modelUsage || {},
-    "totalPrompts": data.totalMessages || 0,
-    "totalSessions": data.totalSessions || 0
-  };
-}
-
-// ~/.claude/.credentials.json
-function parseClaudeCredentials(content) {
-  var oauth = JSON.parse(content).claudeAiOauth || {};
-  var expires = Number(oauth.expiresAt || 0);
-  return {
-    "accessToken": oauth.accessToken || "",
-    "expiresAtMs": (isFinite(expires) && expires > 0) ? expires : 0,
-    "subscriptionType": oauth.subscriptionType || "",
-    "rateLimitTier": oauth.rateLimitTier || ""
-  };
-}
-
-function claudeTokenExpired(accessToken, expiresAtMs, nowMs) {
-  if (!accessToken)
-    return true;
-  return expiresAtMs > 0 && expiresAtMs <= nowMs;
-}
-
 function claudeTierLabel(subscriptionType, rateLimitTier) {
   var match = String(rateLimitTier || "").match(/max_(\d+x)/i);
   if (match)
@@ -197,82 +161,6 @@ function claudeTierLabel(subscriptionType, rateLimitTier) {
   if (subscriptionType)
     return subscriptionType.charAt(0).toUpperCase() + subscriptionType.slice(1);
   return "";
-}
-
-// Response of https://api.anthropic.com/api/oauth/usage -> { primary, secondary }, or null
-function parseClaudeOAuthUsage(payload) {
-  function bucket(key) {
-    var b = payload ? payload[key] : null;
-    return (b && typeof b === "object") ? b : null;
-  }
-  var weekly = bucket("seven_day_oauth_apps") || bucket("seven_day");
-  var session = bucket("five_hour");
-  var weeklyPct = normalizeUtilization(weekly ? weekly.utilization : null);
-  var sessionPct = normalizeUtilization(session ? session.utilization : null);
-  if (weeklyPct < 0 && sessionPct < 0)
-    return null;
-
-  var primary = emptyLimit("weekly");
-  var secondary = emptyLimit("session");
-  if (weeklyPct >= 0) {
-    primary.percent = weeklyPct;
-    primary.resetAt = normalizeResetAt(weekly.resets_at);
-  }
-  if (sessionPct >= 0) {
-    secondary.percent = sessionPct;
-    secondary.resetAt = normalizeResetAt(session.resets_at);
-  }
-  // Only a session bucket: show it as the main limit
-  if (primary.percent < 0)
-    return {
-      "primary": secondary,
-      "secondary": emptyLimit("session")
-    };
-  return {
-    "primary": primary,
-    "secondary": secondary
-  };
-}
-
-// Serialized Claude rate limits, saved so a restart does not need a new request
-function serializeLimitsCache(primary, secondary, fetchedAtMs) {
-  return JSON.stringify({
-                          "fetchedAtMs": fetchedAtMs,
-                          "primary": primary,
-                          "secondary": secondary
-                        });
-}
-
-// Cached limits { primary, secondary, fetchedAtMs }, or null when missing or malformed
-function parseLimitsCache(text) {
-  if (!text)
-    return null;
-  try {
-    var c = JSON.parse(text);
-    if (!c || !(c.fetchedAtMs > 0) || !c.primary || !c.secondary)
-      return null;
-    return {
-      "primary": c.primary,
-      "secondary": c.secondary,
-      "fetchedAtMs": c.fetchedAtMs
-    };
-  } catch (e) {
-    return null;
-  }
-}
-
-// Milliseconds to wait after a 429: the Retry-After header (seconds or HTTP date), at least `minMs`
-function retryDelayMs(retryAfter, nowMs, minMs) {
-  var raw = String(retryAfter || "").trim();
-  var ms = 0;
-  if (/^\d+$/.test(raw)) {
-    ms = parseInt(raw, 10) * 1000;
-  } else if (raw !== "") {
-    var at = new Date(raw).getTime();
-    if (!isNaN(at))
-      ms = at - nowMs;
-  }
-  return Math.max(minMs, ms);
 }
 
 function codexConfigModel(content) {
@@ -548,13 +436,19 @@ function resolveApiKey(envValues, configured) {
   return configured || "";
 }
 
-// Text shown in the bar for a provider snapshot and metric ("prompts", "tokens" or "usage")
-function barText(provider, metric) {
+// Text shown in the bar for a provider snapshot and metric ("prompts", "tokens" or "usage").
+// With `nowMs`, limits whose reset time has passed read as rolled over.
+function barText(provider, metric, nowMs) {
   if (!provider)
     return "—";
   if (metric === "usage") {
-    var p = provider.primary ? provider.primary.percent : -1;
-    var s = provider.secondary ? provider.secondary.percent : -1;
+    var percentOf = function (l) {
+      if (!l)
+        return -1;
+      return (nowMs !== undefined ? rollStaleLimit(l, nowMs) : l).percent;
+    };
+    var p = percentOf(provider.primary);
+    var s = percentOf(provider.secondary);
     if (!(p >= 0))
       return provider.statusText ? provider.statusText : "—";
     var text = Math.round(p * 100) + "%";
@@ -586,6 +480,354 @@ function entries(obj) {
     return a.key < b.key ? -1 : (a.key > b.key ? 1 : 0);
   });
   return result;
+}
+
+// --- Pace and columns for the panel ------------------------------------------
+//
+// The panel shows each provider as one or more columns (Claude: one per saved
+// account). A column is { id, title, subtitle, active, status, fetchedAtMs,
+// limits, tiles, chart, models }:
+//   limits  rate limits as above, plus an optional severity ("normal", "high", "critical")
+//   tiles   [{ label (translation key), value, detail }] big numbers under the gauges
+//   chart   { dates, values, details, todayIndex } one bar per day, or null
+//   models  [{ name, tokens }] biggest first
+
+var hourMs = 3600000;
+var dayMs = 24 * hourMs;
+
+// Length of a limit's window in ms, 0 when unknown
+function limitDurationMs(limit) {
+  if (!limit)
+    return 0;
+  if (limit.durationMs > 0)
+    return limit.durationMs;
+  switch (limit.kind) {
+  case "session":
+    return 5 * hourMs;
+  case "weekly":
+  case "scoped":
+    return 7 * dayMs;
+  case "window":
+    return ((limit.params && limit.params.hours) || 0) * hourMs;
+  case "premium":
+  case "chat":
+  case "chat-count":
+  case "completions-count":
+    return 30 * dayMs;
+  }
+  return 0;
+}
+
+// A cached limit whose reset time has passed has rolled over: nothing is used any more.
+// A weekly window resets at the same time every week, so its next reset is known; a
+// session window only starts again with the next message.
+function rollStaleLimit(limit, nowMs) {
+  if (!limit || !limit.resetAt)
+    return limit;
+  var reset = new Date(limit.resetAt).getTime();
+  if (isNaN(reset) || reset > nowMs)
+    return limit;
+  var rolled = Object.assign({}, limit, {
+                               "percent": limit.percent >= 0 ? 0 : limit.percent,
+                               "resetAt": "",
+                               "severity": "normal",
+                               "stale": true
+                             });
+  var duration = limitDurationMs(limit);
+  if (duration >= 2 * dayMs) {
+    while (reset <= nowMs)
+      reset += duration;
+    rolled.resetAt = new Date(reset).toISOString();
+  }
+  return rolled;
+}
+
+// Whether a limit is used faster than an even daily budget: { status, allowed }.
+// Windows of 2 days or more are split into 1-day slices; the current day counts in
+// full, and unused budget carries over. status:
+//   full   the limit is used up
+//   over   more used than allowed so far ("ahead of pace": runs out before the reset)
+//   under  at least 2 days' worth below what is allowed ("room to spare")
+//   on     in between
+// Shorter windows (the 5-hour session) and limits without a reset get no pace math:
+// over when 10% or less is left, on otherwise. allowed is the allowed share in
+// percent, or -1 when there is no pace math. Unknown limits give "unknown".
+function limitPace(limit, nowMs) {
+  if (!limit || !(limit.percent >= 0))
+    return {
+      "status": "unknown",
+      "allowed": -1
+    };
+  var used = limit.percent * 100;
+  if (used >= 100)
+    return {
+      "status": "full",
+      "allowed": -1
+    };
+  var duration = limitDurationMs(limit);
+  var reset = limit.resetAt ? new Date(limit.resetAt).getTime() : NaN;
+  if (duration < 2 * dayMs || isNaN(reset))
+    return {
+      "status": used >= 90 ? "over" : "on",
+      "allowed": -1
+    };
+  var days = Math.max(1, Math.round(duration / dayMs));
+  var perSlice = 100 / days;
+  var elapsed = Math.max(0, Math.min(duration - 1, duration - (reset - nowMs)));
+  var allowed = Math.min(days, Math.floor(elapsed / dayMs) + 1) * perSlice;
+  var status = "on";
+  if (used > allowed)
+    status = "over";
+  else if (used <= allowed - 2 * perSlice)
+    status = "under";
+  return {
+    "status": status,
+    "allowed": allowed
+  };
+}
+
+var paceRank = {
+  "unknown": 0,
+  "under": 0,
+  "on": 0,
+  "over": 1,
+  "full": 2
+};
+
+// What a gauge shows for a limit at `nowMs`: { percent, resetAt, status, allowed, stale }.
+// The vendor's own severity outranks the pace when it is worse, so a gauge never reads
+// calmer than the provider says.
+function limitView(limit, nowMs) {
+  var l = rollStaleLimit(limit, nowMs) || emptyLimit("");
+  var pace = limitPace(l, nowMs);
+  var status = pace.status;
+  var vendor = l.severity === "critical" ? "full" : (l.severity === "high" ? "over" : "");
+  if (vendor && paceRank[vendor] > paceRank[status])
+    status = vendor;
+  return {
+    "percent": l.percent,
+    "resetAt": l.resetAt,
+    "status": status,
+    "allowed": pace.allowed,
+    "stale": !!l.stale
+  };
+}
+
+// What a gauge's capsule holds for a limit view: the liquid is what is left, so a
+// fresh limit reads full. { left, pace } in percent 0-100: left is -1 when the usage
+// is unknown; pace is how much should still be left by the end of today's budget,
+// drawn as a line on the capsule, or -1 when the window has no pace math (the 5-hour
+// session) or is used up. Liquid below the line means ahead of pace.
+function gaugeLevels(view) {
+  if (!view || !(view.percent >= 0))
+    return {
+      "left": -1,
+      "pace": -1
+    };
+  var left = Math.max(0, Math.min(100, 100 - view.percent * 100));
+  var pace = view.allowed >= 0 && view.status !== "full" ? Math.max(0, Math.min(100, 100 - view.allowed)) : -1;
+  return {
+    "left": left,
+    "pace": pace
+  };
+}
+
+// The countdown inside a used-up gauge until the limit resets, down to the second:
+// one line per unit from the largest one down ("03h", "41m", "31s"), each two digits
+// so the lines line up in a fixed-width font. [] while anything is left (the gauge
+// reads above "0% left") or the reset time is unknown or past.
+function limitCountdown(view, nowMs) {
+  if (!view || !(view.percent >= 0.995) || !view.resetAt)
+    return [];
+  var diffMs = new Date(view.resetAt).getTime() - nowMs;
+  if (!(diffMs > 0))
+    return [];
+  var total = Math.ceil(diffMs / 1000);
+  var parts = [[Math.floor(total / 86400), "d"], [Math.floor((total % 86400) / 3600), "h"], [Math.floor((total % 3600) / 60), "m"], [total % 60, "s"]];
+  while (parts.length > 1 && parts[0][0] === 0)
+    parts.shift();
+  return parts.map(function (p) {
+    return (p[0] < 10 ? "0" : "") + p[0] + p[1];
+  });
+}
+
+// "$0.00", "$13.2", "$344", "$1.1K"
+function formatCost(usd) {
+  var n = Number(usd) || 0;
+  if (n >= 1000)
+    return "$" + (n / 1000).toFixed(1) + "K";
+  if (n >= 100)
+    return "$" + Math.round(n);
+  if (n >= 10)
+    return "$" + n.toFixed(1);
+  return "$" + n.toFixed(2);
+}
+
+// Row of Scripts/python/src/model-usage/claude-usage.py (percent 0-100) -> limit
+function claudeLimit(row) {
+  var limit = emptyLimit("weekly");
+  if (row.kind === "session")
+    limit.kind = "session";
+  else if (row.model) {
+    limit.kind = "scoped";
+    limit.params = {
+      "model": row.model
+    };
+  } else if (row.group !== "weekly" && row.kind !== "weekly_all") {
+    limit.kind = "window";
+  }
+  limit.percent = normalizeUtilization(row.percent / 100);
+  limit.resetAt = normalizeResetAt(row.resetAt);
+  limit.severity = row.severity || "normal";
+  return limit;
+}
+
+// Today / week / month token tiles with their cost
+function tokenTiles(tokens, priced) {
+  var t = tokens || {};
+  return [["today", "today", "todayCost"], ["week", "week", "weekCost"], ["month", "month", "monthCost"]].map(function (k) {
+    return {
+      "label": "model-usage.period." + k[0],
+      "value": formatTokenCount(t[k[1]] || 0),
+      "detail": priced ? formatCost(t[k[2]]) : ""
+    };
+  });
+}
+
+// One bar per day of the week starting `weekStart` (ISO date), today highlighted
+function weekChart(weekStart, today, tokens, priced) {
+  var t = tokens || {};
+  var start = new Date(weekStart + "T00:00:00");
+  if (isNaN(start.getTime()))
+    return null;
+  var dates = [];
+  for (var i = 0; i < 7; i++)
+    dates.push(localDateString(new Date(start.getFullYear(), start.getMonth(), start.getDate() + i)));
+  var costs = t.dailyCost || [];
+  return {
+    "dates": dates,
+    "values": (t.daily || []).slice(0, 7),
+    "details": dates.map(function (d, i) {
+      return priced ? formatCost(costs[i]) : "";
+    }),
+    "todayIndex": dates.indexOf(today)
+  };
+}
+
+// { model: tokens } -> [{ name, tokens }], biggest first
+function modelList(models) {
+  var list = [];
+  for (var k in (models || {})) {
+    if (models[k] > 0)
+      list.push({
+                  "name": friendlyModelName(k),
+                  "tokens": models[k]
+                });
+  }
+  list.sort(function (a, b) {
+    return b.tokens - a.tokens;
+  });
+  return list;
+}
+
+// Report of claude-usage.py -> one column per account
+function claudeColumns(report) {
+  if (!report || !report.accounts)
+    return [];
+  return report.accounts.map(function (a) {
+    return {
+      "id": a.id,
+      "title": a.id,
+      "subtitle": claudeTierLabel(a.plan, a.tier),
+      "active": !!a.active,
+      "status": a.status || "",
+      "fetchedAtMs": a.fetchedAtMs || 0,
+      "limits": (a.limits || []).map(claudeLimit),
+      "tiles": tokenTiles(a.tokens, report.priced),
+      "chart": weekChart(report.weekStart, report.today, a.tokens, report.priced),
+      "models": modelList(a.tokens ? a.tokens.models : {})
+    };
+  });
+}
+
+// Combined totals of every account, or null with fewer than two
+function claudeTotals(report) {
+  if (!report || !report.accounts || report.accounts.length < 2)
+    return null;
+  return {
+    "tiles": tokenTiles(report.total, report.priced),
+    "models": modelList(report.total ? report.total.models : {})
+  };
+}
+
+// The active account's weekly and session limits, for the bar: { primary, secondary }
+function claudeActiveLimits(report) {
+  var result = {
+    "primary": emptyLimit("weekly"),
+    "secondary": emptyLimit("session")
+  };
+  var accounts = (report && report.accounts) || [];
+  var active = accounts.find(function (a) {
+    return a.active;
+  }) || accounts[0];
+  if (!active)
+    return result;
+  var limits = (active.limits || []).map(claudeLimit);
+  result.primary = limits.find(function (l) {
+    return l.kind === "weekly";
+  }) || result.primary;
+  result.secondary = limits.find(function (l) {
+    return l.kind === "session";
+  }) || result.secondary;
+  return result;
+}
+
+// The single column of a provider without accounts, from its common properties
+function providerColumn(p) {
+  var limits = [p.primary, p.secondary].filter(function (l) {
+    return l && l.percent >= 0;
+  });
+  var tiles = !p.hasLocalStats ? [] : [
+                                      {
+                                        "label": "model-usage.prompts-today",
+                                        "value": String(p.todayPrompts || 0),
+                                        "detail": ""
+                                      },
+                                      {
+                                        "label": "model-usage.sessions-today",
+                                        "value": String(p.todaySessions || 0),
+                                        "detail": ""
+                                      },
+                                      {
+                                        "label": "model-usage.tokens-today",
+                                        "value": formatTokenCount(p.todayTotalTokens || 0),
+                                        "detail": ""
+                                      }
+                                    ];
+  var days = (p.recentDays || []).slice(-7);
+  return {
+    "id": p.providerId || "",
+    "title": p.providerName || "",
+    "subtitle": p.tierLabel || "",
+    "active": false,
+    "status": "",
+    "fetchedAtMs": 0,
+    "limits": limits,
+    "tiles": tiles,
+    "chart": days.length === 0 ? null : {
+                                         "dates": days.map(function (d) {
+                                           return d.date;
+                                         }),
+                                         "values": days.map(function (d) {
+                                           return d.messageCount || 0;
+                                         }),
+                                         "details": days.map(function () {
+                                           return "";
+                                         }),
+                                         "todayIndex": -1
+                                       },
+    "models": modelList(p.todayTokensByModel)
+  };
 }
 
 // --- Migration from the "model-usage" plugin -------------------------------

@@ -6,9 +6,14 @@
 //! separated JSON so the shell can show the list at once and fill in colors as
 //! they are computed:
 //!
-//!   {"entries": [{"path", "name", "ext", "mtime", "color", "thumb"}, ...]}
+//!   {"entries": [{"path", "name", "ext", "mtime", "color", "thumb", "image"}, ...]}
 //!   {"update": {"path", "color", "thumb"}}       one per newly indexed image
 //!   {"done": true, "indexed": n, "failed": m}
+//!
+//! A `.url` file is a web wallpaper (the shell's Helpers/WebWallpaper.js). Its picture is
+//! the screenshot the shell saves in `web_snapshot_dir` (`snapshot_name`); it is indexed
+//! from that, as of the screenshot's mtime and size, and listed with it as `image`.
+//! Without a screenshot yet it is listed without a thumbnail and not indexed.
 use crate::color::Rgb;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -22,6 +27,7 @@ use std::time::UNIX_EPOCH;
 type Result<T> = std::result::Result<T, String>;
 
 pub const EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
+pub const WEB_EXTENSION: &str = "url";
 const CACHE_VERSION: u32 = 1;
 // Chroma (max - min channel, 0..1) below which a pixel counts as gray
 const NEUTRAL_CHROMA: f64 = 0.12;
@@ -39,6 +45,9 @@ pub struct Request {
     pub thumb_height: u32,
     #[serde(default)]
     pub threads: usize,
+    // Where the shell keeps web wallpapers' screenshots
+    #[serde(default)]
+    pub web_snapshot_dir: Option<PathBuf>,
 }
 fn default_true() -> bool {
     true
@@ -52,6 +61,10 @@ pub struct File {
     pub path: PathBuf,
     pub mtime: u64,
     pub size: u64,
+    // The picture decoded for it when it is not the file itself: a web wallpaper's
+    // screenshot (mtime and size are then the screenshot's)
+    pub image: Option<PathBuf>,
+    pub web: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -83,6 +96,8 @@ struct Entry<'a> {
     mtime: u64,
     color: Option<&'a str>,
     thumb: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image: Option<&'a str>,
 }
 
 pub fn is_image(path: &Path) -> bool {
@@ -91,11 +106,38 @@ pub fn is_image(path: &Path) -> bool {
         .is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-/// Images under the directories (recursively, following symlinks), sorted by path.
-/// Hidden files and folders are skipped. A file reachable twice (a symlink to an
-/// image that is also listed, like a `current_wallpaper.jpg` link) is listed once,
-/// under the path that is not itself a symlink.
-pub fn scan(directories: &[PathBuf]) -> Vec<File> {
+pub fn is_web(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(WEB_EXTENSION))
+}
+
+/// File name of a web wallpaper's screenshot: 32-bit FNV-1a of its path, as
+/// Helpers/WebWallpaper.js (fnv1a32) names it.
+pub fn snapshot_name(path: &Path) -> String {
+    let mut hash: u32 = 0x811c9dc5;
+    for byte in path.to_string_lossy().bytes() {
+        hash ^= byte as u32;
+        hash = hash.wrapping_mul(0x01000193);
+    }
+    format!("{hash:08x}.png")
+}
+
+fn mtime_and_size(meta: &fs::Metadata) -> (u64, u64) {
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    (mtime, meta.len())
+}
+
+/// Images and web wallpapers under the directories (recursively, following symlinks),
+/// sorted by path. Hidden files and folders are skipped. A file reachable twice (a
+/// symlink to an image that is also listed, like a `current_wallpaper.jpg` link) is
+/// listed once, under the path that is not itself a symlink. Web wallpapers' screenshots
+/// are looked up in `snapshots`.
+pub fn scan(directories: &[PathBuf], snapshots: Option<&Path>) -> Vec<File> {
     let mut found: Vec<(PathBuf, bool)> = Vec::new();
     let mut visited = HashSet::new();
     for dir in directories {
@@ -119,15 +161,23 @@ pub fn scan(directories: &[PathBuf]) -> Vec<File> {
         .filter(|(_, k)| *k)
         .filter_map(|((path, _), _)| {
             let meta = fs::metadata(&path).ok()?;
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_secs());
+            let (mut mtime, mut size) = mtime_and_size(&meta);
+            let web = is_web(&path);
+            let mut image = None;
+            if web {
+                // Indexed as of its screenshot, so a new screenshot is indexed again
+                let snapshot = snapshots.map(|dir| dir.join(snapshot_name(&path)));
+                if let Some((snapshot, shot)) = snapshot.and_then(|s| fs::metadata(&s).ok().filter(|m| m.is_file()).map(|m| (s, m))) {
+                    (mtime, size) = mtime_and_size(&shot);
+                    image = Some(snapshot);
+                }
+            }
             Some(File {
                 path,
                 mtime,
-                size: meta.len(),
+                size,
+                image,
+                web,
             })
         })
         .collect()
@@ -155,7 +205,7 @@ fn walk(dir: &Path, visited: &mut HashSet<PathBuf>, found: &mut Vec<(PathBuf, bo
         };
         if meta.is_dir() {
             walk(&path, visited, found);
-        } else if meta.is_file() && is_image(&path) {
+        } else if meta.is_file() && (is_image(&path) || is_web(&path)) {
             found.push((path, is_link));
         }
     }
@@ -242,12 +292,13 @@ pub fn thumb_name(file: &File) -> String {
 /// Decodes the image, writes its thumbnail (at most `height` tall) and returns
 /// the thumbnail path and dominant color.
 pub fn index_file(file: &File, thumbs: &Path, height: u32) -> Result<(String, String)> {
-    let image = ::image::ImageReader::open(&file.path)
+    let source = file.image.as_deref().unwrap_or(&file.path);
+    let image = ::image::ImageReader::open(source)
         .map_err(|e| e.to_string())?
         .with_guessed_format()
         .map_err(|e| e.to_string())?
         .decode()
-        .map_err(|e| format!("{}: {e}", file.path.display()))?;
+        .map_err(|e| format!("{}: {e}", source.display()))?;
     let height = height.max(16);
     let thumb = image.thumbnail(height.saturating_mul(3), height).to_rgb8();
     let sample = ::image::imageops::thumbnail(&thumb, 64, 64);
@@ -299,7 +350,7 @@ pub fn run(request: Request, out: &mut impl Write) -> Result<()> {
     fs::create_dir_all(&thumbs).map_err(|e| e.to_string())?;
     let cache_path = request.cache_dir.join("index.json");
     let mut cache = load_cache(&cache_path);
-    let files = scan(&request.directories);
+    let files = scan(&request.directories, request.web_snapshot_dir.as_deref());
 
     let entries: Vec<Entry> = files
         .iter()
@@ -319,6 +370,7 @@ pub fn run(request: Request, out: &mut impl Write) -> Result<()> {
                 mtime: file.mtime,
                 color: hit.and_then(|c| c.color.as_deref()),
                 thumb: hit.and_then(|c| c.thumb.as_deref()),
+                image: file.image.as_deref().and_then(|i| i.to_str()),
             })
         })
         .collect();
@@ -328,7 +380,8 @@ pub fn run(request: Request, out: &mut impl Write) -> Result<()> {
     let pending: Vec<&File> = if request.index {
         files
             .iter()
-            .filter(|f| f.path.to_str().is_some() && cached(&cache, f).is_none())
+            // A web wallpaper without a screenshot has nothing to index yet
+            .filter(|f| f.path.to_str().is_some() && !(f.web && f.image.is_none()) && cached(&cache, f).is_none())
             .collect()
     } else {
         Vec::new()
@@ -468,12 +521,64 @@ mod tests {
             path: "/a/b.png".into(),
             mtime: 1,
             size: 2,
+            image: None,
+            web: false,
         };
         let name = thumb_name(&file);
         assert!(name.ends_with(".jpg") && name.len() == 20);
         assert_eq!(name, thumb_name(&file.clone()));
         assert_ne!(name, thumb_name(&File { mtime: 3, ..file.clone() }));
         assert_ne!(name, thumb_name(&File { path: "/a/c.png".into(), ..file }));
+    }
+
+    #[test]
+    fn snapshot_names_match_the_shell() {
+        // Same values as Tests/tst_webwallpaper.qml (fnv1a32)
+        assert_eq!(snapshot_name(Path::new("")), "811c9dc5.png");
+        assert_eq!(snapshot_name(Path::new("a")), "e40c292c.png");
+        assert_eq!(snapshot_name(Path::new("/w/dark/hive.url")), snapshot_name(Path::new("/w/dark/hive.url")));
+        assert_ne!(snapshot_name(Path::new("/w/dark/hive.url")), snapshot_name(Path::new("/w/light/hive.url")));
+    }
+
+    #[test]
+    fn web_wallpapers_are_listed_and_indexed_from_their_screenshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let shots = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("hive.url"), "[InternetShortcut]\nURL=https://example.com\n").unwrap();
+        fs::write(root.join("other.URL"), "https://example.org\n").unwrap();
+        write_png(&shots.path().join(snapshot_name(&root.join("hive.url"))), [200, 30, 30], 8, 8);
+
+        let files = scan(&[root.to_path_buf()], Some(shots.path()));
+        assert_eq!(files.len(), 2);
+        assert!(files.iter().all(|f| f.web));
+        assert_eq!(files[0].image.as_deref(), Some(shots.path().join(snapshot_name(&root.join("hive.url"))).as_path()));
+        assert!(files[1].image.is_none());
+        // Without a screenshot folder they are still listed
+        assert!(scan(&[root.to_path_buf()], None).iter().all(|f| f.image.is_none()));
+
+        let request = Request {
+            directories: vec![root.to_path_buf()],
+            cache_dir: cache.path().to_path_buf(),
+            index: true,
+            thumb_height: 16,
+            threads: 1,
+            web_snapshot_dir: Some(shots.path().to_path_buf()),
+        };
+        let mut out = Vec::new();
+        run(request, &mut out).unwrap();
+        let lines: Vec<serde_json::Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let entries = lines[0]["entries"].as_array().unwrap();
+        assert!(entries[0]["image"].as_str().unwrap().ends_with(".png"));
+        assert!(entries[1].get("image").is_none());
+        // Only the one with a screenshot is indexed; the other is not a failure
+        let update = lines.iter().find(|l| l.get("update").is_some()).unwrap();
+        assert!(update["update"]["path"].as_str().unwrap().ends_with("hive.url"));
+        assert_eq!(update["update"]["color"].as_str().unwrap().len(), 7);
+        let done = lines.last().unwrap();
+        assert_eq!(done["indexed"], 1);
+        assert_eq!(done["failed"], 0);
     }
 
     fn write_png(path: &Path, color: Rgb, w: u32, h: u32) {
@@ -497,12 +602,12 @@ mod tests {
         std::os::unix::fs::symlink(root.join("b.png"), root.join("current.png")).unwrap();
         // A loop must not hang the walk
         std::os::unix::fs::symlink(root, root.join("sub/loop")).unwrap();
-        let names: Vec<String> = scan(&[root.to_path_buf()])
+        let names: Vec<String> = scan(&[root.to_path_buf()], None)
             .iter()
             .map(|f| f.path.strip_prefix(root).unwrap().display().to_string())
             .collect();
         assert_eq!(names, ["b.png", "linked/d.png", "sub/a.PNG"]);
-        assert!(scan(&[root.join("missing")]).is_empty());
+        assert!(scan(&[root.join("missing")], None).is_empty());
     }
 
     fn lines(out: &[u8]) -> Vec<serde_json::Value> {
@@ -525,6 +630,7 @@ mod tests {
             index: true,
             thumb_height: 32,
             threads: 2,
+            web_snapshot_dir: None,
         };
 
         let mut out = Vec::new();
@@ -581,6 +687,7 @@ mod tests {
                 index: false,
                 thumb_height: 32,
                 threads: 1,
+                web_snapshot_dir: None,
             },
             &mut out,
         )

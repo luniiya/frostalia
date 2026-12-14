@@ -104,6 +104,23 @@ TestCase {
     compare(WallpaperRenderer.sortedImages(null), []);
   }
 
+  // Web wallpapers' .url files are listed with the images (Helpers/WebWallpaper.js)
+  function test_isWallpaper() {
+    verify(WallpaperRenderer.isWallpaper("/w/a.png"));
+    verify(WallpaperRenderer.isWallpaper("/w/hive.url"));
+    verify(WallpaperRenderer.isWallpaper("/w/HIVE.URL"));
+    verify(!WallpaperRenderer.isWallpaper("/w/.url"));
+    verify(!WallpaperRenderer.isWallpaper("/w/site.url/readme"));
+    verify(!WallpaperRenderer.isWallpaper("/w/notes.txt"));
+    verify(!WallpaperRenderer.isWallpaper(""));
+    verify(WallpaperRenderer.wallpaperExtensions.indexOf("url") >= 0);
+    verify(WallpaperRenderer.imageExtensions.indexOf("url") < 0);
+  }
+
+  function test_sortedImages_keepsWebWallpapers() {
+    compare(WallpaperRenderer.sortedImages(["/w/b.png", "/w/a.url", "/w/.url", "/w/c.txt"]), ["/w/a.url", "/w/b.png"]);
+  }
+
   function test_modeFor_data() {
     return [
           {
@@ -536,6 +553,8 @@ TestCase {
     compare(WallpaperRenderer.precacheOrder(list, "b", ["d", "c", "zz", ""]), ["d", "c", "a"]);
     compare(WallpaperRenderer.precacheOrder(list, "", []), ["a", "b", "c", "d"]);
     compare(WallpaperRenderer.precacheOrder([], "a", ["a"]), []);
+    // A web wallpaper's picture is a screenshot that changes: nothing to pre-scale
+    compare(WallpaperRenderer.precacheOrder(["/w/a.png", "/w/b.url", "/w/c.png"], "", ["/w/b.url"]), ["/w/a.png", "/w/c.png"]);
   }
 
   function test_mixHex() {
@@ -580,6 +599,7 @@ TestCase {
     compare(WallpaperRenderer.cacheAllOrder(["/l/a", "/l/b"], ["/d/c", "/l/a", ""]), ["/l/a", "/l/b", "/d/c"]);
     compare(WallpaperRenderer.cacheAllOrder(null, ["/d/c"]), ["/d/c"]);
     compare(WallpaperRenderer.cacheAllOrder([], []), []);
+    compare(WallpaperRenderer.cacheAllOrder(["/l/a.url", "/l/b"], ["/d/c.URL"]), ["/l/b"]);
   }
 
   function test_changeHook_none_without_command_or_path() {

@@ -104,6 +104,21 @@ ColumnLayout {
     onValueChanged: root.prefs.randomMinutes = value
   }
 
+  // Web wallpapers (.url files): how often the page may draw a frame
+  NSpinBox {
+    Layout.fillWidth: true
+    enabled: root.prefs.enabled
+    label: I18n.tr("panels.wallpaper.web-fps-label")
+    description: I18n.tr("panels.wallpaper.web-fps-description")
+    from: 0
+    to: 240
+    stepSize: 5
+    suffix: " fps"
+    value: root.prefs.webFps
+    defaultValue: Settings.getDefaultValue("wallpaperRenderer.webFps")
+    onValueChanged: root.prefs.webFps = value
+  }
+
   NDivider {
     Layout.fillWidth: true
   }

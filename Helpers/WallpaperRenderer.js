@@ -1,5 +1,6 @@
 .pragma library
 .import "StillFrame.js" as StillFrame
+.import "WebWallpaper.js" as WebWallpaper
 
 // The shell's own wallpaper renderer (Settings > Wallpaper, off by default): which folder
 // and picture to show, which transition plays and how it is timed. The window is
@@ -12,6 +13,8 @@
 // Formats shown from a folder. Qt decodes jpg/png/bmp/gif itself; the rest go through
 // ImageMagick when the cache pre-scales them (ImageCacheService.getLarge).
 var imageExtensions = ["jpg", "jpeg", "png", "webp", "bmp", "gif", "avif", "jxl", "tif", "tiff", "heic", "heif"];
+// Plus web wallpapers (Helpers/WebWallpaper.js): a .url file shows a web page
+var wallpaperExtensions = imageExtensions.concat([WebWallpaper.extension]);
 
 // Styles a transition setting can name. "sekai" ones are SekaiPop's shaders, "classic" ones
 // Noctalia's (Shaders/frag/wp_*.frag); each family has its own ShaderEffect in WallpaperLayer.qml.
@@ -116,16 +119,23 @@ function isImage(name) {
   return imageExtensions.indexOf(n.substring(dot + 1).toLowerCase()) >= 0;
 }
 
+// An image or a web wallpaper's .url file
+function isWallpaper(name) {
+  var n = String(name || "");
+  var dot = n.lastIndexOf(".");
+  return isImage(n) || (dot > 0 && n.charAt(dot - 1) !== "/" && WebWallpaper.isWebPath(n));
+}
+
 function baseName(path) {
   var p = String(path || "");
   return p.substring(p.lastIndexOf("/") + 1);
 }
 
-// Image paths only, sorted by file name the way a file manager would ("2" before "10")
+// Wallpaper paths only (images and .url files), sorted by file name the way a file manager would ("2" before "10")
 function sortedImages(paths) {
   var list = [];
   for (var i = 0; i < (paths || []).length; i++) {
-    if (isImage(paths[i]))
+    if (isWallpaper(paths[i]))
       list.push(String(paths[i]));
   }
   list.sort(function (a, b) {
@@ -378,8 +388,9 @@ function parallaxShift(fraction, size, zoom) {
 // instant), then the rest of the folder in order, nothing twice, the current one skipped
 function precacheOrder(list, current, upcoming) {
   var order = [];
+  // A web wallpaper's picture is its screenshot, which changes; nothing to pre-scale
   var add = function (p) {
-    if (p && p !== current && order.indexOf(p) < 0 && (list || []).indexOf(p) >= 0)
+    if (p && p !== current && !WebWallpaper.isWebPath(p) && order.indexOf(p) < 0 && (list || []).indexOf(p) >= 0)
       order.push(p);
   };
   for (var i = 0; i < (upcoming || []).length; i++)
@@ -455,7 +466,7 @@ function cacheAllOrder(current, other) {
   var out = [];
   var all = (current || []).concat(other || []);
   for (var i = 0; i < all.length; i++) {
-    if (all[i] && out.indexOf(all[i]) < 0)
+    if (all[i] && !WebWallpaper.isWebPath(all[i]) && out.indexOf(all[i]) < 0)
       out.push(all[i]);
   }
   return out;

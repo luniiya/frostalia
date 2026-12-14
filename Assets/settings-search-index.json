@@ -2968,6 +2968,15 @@
     "subTabLabel": "common.general"
   },
   {
+    "labelKey": "panels.wallpaper.web-fps-label",
+    "descriptionKey": "panels.wallpaper.web-fps-description",
+    "widget": "NSpinBox",
+    "tab": 3,
+    "tabLabel": "panels.wallpaper.title",
+    "subTab": 0,
+    "subTabLabel": "common.general"
+  },
+  {
     "labelKey": "panels.wallpaper.precache-label",
     "descriptionKey": "panels.wallpaper.precache-description",
     "widget": "NToggle",

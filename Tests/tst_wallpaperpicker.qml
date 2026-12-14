@@ -255,6 +255,7 @@ TestCase {
   function test_badge_and_title() {
     compare(WallpaperPicker.badge("png"), "PNG");
     compare(WallpaperPicker.badge("jpeg"), "JPG");
+    compare(WallpaperPicker.badge("url"), "WEB");
     compare(WallpaperPicker.badge(""), "");
     compare(WallpaperPicker.title(entry("snow road")), "snow road");
     compare(WallpaperPicker.title(null), "");

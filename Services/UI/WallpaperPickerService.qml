@@ -109,6 +109,7 @@ Singleton {
         "REQUEST": JSON.stringify({
                                     "directories": directories,
                                     "cache_dir": root.cacheDir,
+                                    "web_snapshot_dir": WallpaperService.webSnapshotDir,
                                     "index": index
                                   }),
         "HELPER": root.helper

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Effects
 import QtQuick.Shapes
+import Quickshell
 import "../Helpers/BatteryLiquid.js" as BatteryLiquid
 import qs.Commons
 
@@ -16,6 +17,12 @@ Item {
   property color backgroundColor: ShellColors.mSurface
   property color liquidColor: ShellColors.mPrimary
   property real radius: Math.min(width, height) / 2
+  // Optional level mark in percent (0-100), e.g. where a usage limit should be by now; -1 hides it.
+  // Drawn as graduation ticks in the liquid's color, a darker shade of it under the surface.
+  property real markerPercentage: -1
+  // Optional glow along the inside of the walls, breathing slowly, e.g. for a used-up limit;
+  // transparent for none
+  property color glowColor: "transparent"
 
   readonly property real fraction: BatteryLiquid.fillFraction(percentage, ready)
   readonly property real amplitude: BatteryLiquid.waveAmplitude(width, height)
@@ -47,12 +54,21 @@ Item {
   Item {
     id: liquidLayer
     anchors.fill: parent
+    // Clipped to the capsule by an analytic rounded-box mask: a MultiEffect mask goes
+    // jagged when the gauge sits on a fractional pixel, as centred layouts put it
     layer.enabled: true
-    layer.effect: MultiEffect {
-      maskEnabled: true
-      maskThresholdMin: 0.5
-      maskSpreadAtMin: 1.0
-      maskSource: liquidMask
+    layer.effect: ShaderEffect {
+      property real itemWidth: liquidLayer.width
+      property real itemHeight: liquidLayer.height
+      property real sourceWidth: liquidLayer.width
+      property real sourceHeight: liquidLayer.height
+      property real cornerRadius: root.radius
+      property real imageOpacity: 1.0
+      property int fillMode: 0
+
+      fragmentShader: Qt.resolvedUrl(Quickshell.shellDir + "/Shaders/qsb/rounded_image.frag.qsb")
+      supportsAtlasTextures: false
+      blending: true
     }
 
     // Level shared by both waves
@@ -165,17 +181,96 @@ Item {
         }
       }
     }
-  }
 
-  Item {
-    id: liquidMask
-    anchors.fill: parent
-    visible: false
-    layer.enabled: true
-
+    // Inner glow: a thick rim in glowColor, blurred; the half that spreads outward is
+    // cut off by the mask, the inner half reads as light along the walls
     Rectangle {
+      id: glow
+      readonly property bool active: root.glowColor.a > 0 && root.visible
       anchors.fill: parent
       radius: root.radius
+      color: "transparent"
+      border.color: root.glowColor
+      border.width: Math.max(2, Math.round(Math.min(root.width, root.height) * 0.12))
+      visible: active
+      opacity: 0.7
+      layer.enabled: active
+      layer.effect: MultiEffect {
+        blurEnabled: true
+        blur: 1.0
+        blurMax: 32
+      }
+
+      SequentialAnimation on opacity {
+        running: glow.active && !Settings.data.general.animationDisabled
+        loops: Animation.Infinite
+        NumberAnimation {
+          to: 0.3
+          duration: 1400
+          easing.type: Easing.InOutSine
+        }
+        NumberAnimation {
+          to: 0.7
+          duration: 1400
+          easing.type: Easing.InOutSine
+        }
+      }
+    }
+
+    // Level marker: a ring around the container as if it were a glass cylinder, the
+    // front half solid, the back half faint (only the front under the liquid);
+    // kept clear of the ends so it never shrinks away
+    Shape {
+      id: marker
+      readonly property bool submerged: BatteryLiquid.markerSubmerged(root.markerPercentage, root.percentage, root.ready)
+      readonly property color tint: submerged ? Qt.darker(root.liquidColor, 1.7) : root.liquidColor
+      readonly property real thickness: Math.max(1.5, root.height * 0.018)
+      property real level: BatteryLiquid.markerY(root.markerPercentage, root.height, root.amplitude, root.radius)
+      readonly property var ring: BatteryLiquid.markerRing(level, root.width, root.height, root.radius)
+
+      visible: root.markerPercentage >= 0 && root.ready
+      anchors.fill: parent
+      preferredRendererType: Shape.CurveRenderer
+
+      // Back half, seen through the glass; under the liquid it is hidden behind it
+      ShapePath {
+        strokeColor: marker.submerged ? "transparent" : Qt.alpha(marker.tint, 0.35)
+        strokeWidth: marker.thickness
+        fillColor: "transparent"
+        capStyle: ShapePath.RoundCap
+        PathAngleArc {
+          centerX: marker.ring.cx
+          centerY: marker.level
+          radiusX: marker.ring.rx
+          radiusY: marker.ring.ry
+          startAngle: 180
+          sweepAngle: 180
+        }
+      }
+
+      // Front half
+      ShapePath {
+        strokeColor: marker.tint
+        strokeWidth: marker.thickness
+        fillColor: "transparent"
+        capStyle: ShapePath.RoundCap
+        PathAngleArc {
+          centerX: marker.ring.cx
+          centerY: marker.level
+          radiusX: marker.ring.rx
+          radiusY: marker.ring.ry
+          startAngle: 0
+          sweepAngle: 180
+        }
+      }
+
+      Behavior on level {
+        enabled: !Settings.data.general.animationDisabled
+        NumberAnimation {
+          duration: Style.animationSlow
+          easing.type: Easing.OutCubic
+        }
+      }
     }
   }
 }

@@ -262,9 +262,10 @@ function typable(text) {
 }
 
 // "PNG", "JPG", "GIF" ...
+// A web wallpaper's .url file reads "WEB"
 function badge(ext) {
   const e = String(ext || "").toUpperCase();
-  return e === "JPEG" ? "JPG" : e;
+  return e === "JPEG" ? "JPG" : e === "URL" ? "WEB" : e;
 }
 
 // File name as shown under the selected card

@@ -290,13 +290,15 @@ class WallpaperTests(unittest.TestCase):
         # whether the wallpaper has one. The renderer's windows, its IPC and the radial menu's
         # random-wallpaper action drive the shell's own renderer; its settings tab caches both folders.
         # The wallpaper picker opens on the current wallpaper and shows its pick with the renderer.
+        # The web wallpaper service runs the page for the renderer's .url file and hands back its screenshot.
         self.assertEqual(users, {"shell.qml", "Services/Theming/AppThemeService.qml", "Modules/EditDesktop/EditDesktopWindow.qml",
                                  "Modules/WallpaperVisualizer/WallpaperVisualizer.qml", "Modules/WallpaperVisualizer/ScreenWaves.qml",
                                  "Modules/EditDesktop/EditShelf.qml",
                                  "Modules/Background/ShellWallpaper.qml", "Modules/Background/WallpaperLayer.qml",
                                  "Services/Control/IPCService.qml", "Modules/RadialMenu/RadialMenu.qml",
                                  "Modules/Panels/Settings/Tabs/Wallpaper/GeneralSubTab.qml",
-                                 "Services/UI/WallpaperPickerService.qml", "Modules/Panels/WallpaperPicker/WallpaperPickerPanel.qml"})
+                                 "Services/UI/WallpaperPickerService.qml", "Modules/Panels/WallpaperPicker/WallpaperPickerPanel.qml",
+                                 "Services/UI/WebWallpaperService.qml"})
 
 
 class WallpaperPickerTests(unittest.TestCase):
