@@ -56,7 +56,7 @@ class LimitTests(unittest.TestCase):
         self.assertEqual(rows[2]["severity"], "normal")
 
     def test_legacy_cache(self):
-        # claude-account list writes only five_hour / seven_day
+        # account-claude list writes only five_hour / seven_day
         rows = cu.parse_limits({"fetched_at": 1, "five_hour": PAYLOAD["five_hour"], "seven_day": PAYLOAD["seven_day"]})
         self.assertEqual([(r["kind"], r["group"], r["percent"]) for r in rows], [("session", "session", 62.4), ("weekly_all", "weekly", 36.0)])
 
@@ -334,7 +334,7 @@ class EndToEndTests(unittest.TestCase):
             ]) + "\n")
             out = io.StringIO()
             with redirect_stdout(out):
-                cu.main(["--store", str(store), "--claude-dir", str(claude_dir), "--claude-json", str(root / ".claude.json"), "--cache-dir", str(cache_dir), "--offline"])
+                cu.main(["--store", str(store), "--claude-dir", str(claude_dir), "--claude-json", str(root / ".claude.json"), "--cache-dir", str(cache_dir), "--offline", "--db", str(root / "usage.sqlite")])
             r = json.loads(out.getvalue())
             home, work = r["accounts"]
             self.assertEqual((home["id"], home["active"], work["active"]), ("home", False, True))

@@ -2,14 +2,14 @@
 """Claude Code usage for every saved account, as one JSON object on stdout.
 
 Read by Services/System/ModelUsage/ClaudeProvider.qml. Accounts are the profiles kept
-by the claude-account script (~/.local/share/claude-accounts/<name>/ with
+by the account-claude script (~/.local/share/claude-accounts/<name>/ with
 credentials.json, oauthAccount.json and usage.json); without that store the live
 login in ~/.claude is the only account.
 
 For each account it reports:
   - the rate limits from https://api.anthropic.com/api/oauth/usage, fetched with the
     account's own access token (the live one for the active account, the stored one
-    for the others) and cached in <profile>/usage.json, the same file claude-account
+    for the others) and cached in <profile>/usage.json, the same file account-claude
     list writes, so the two share the endpoint's tight rate limit. Tokens are never
     refreshed here: an inactive account whose stored token expired keeps its last
     cached limits, which the shell rolls over once their reset time has passed.
@@ -19,25 +19,31 @@ For each account it reports:
     uuid when a session starts or resumes, which is how rows are split by account.
     Rows of each transcript are cached by size and mtime, so a run only re-reads the
     files that changed.
+
+Each run also adds the counted days to the spending history (--db, see usage_common.py).
 """
 
 import argparse
 import concurrent.futures
 import datetime
-import hashlib
 import json
 import os
 import pathlib
-import re
 import sys
 import time
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import usage_common  # noqa: E402
+from usage_common import (  # noqa: E402,F401  (re-exported for the tests)
+    HOME, aggregate, build_report, empty_totals, fingerprint, merge_totals, model_family, model_key,
+    parse_timestamp, price_for, read_json, record_report, retry_after_seconds, version_tuple, week_dates, window_start,
+    write_json_atomic,
+)
+
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
-LITELLM_URL = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
-ROWS_CACHE_VERSION = 1
-HOME = pathlib.Path.home()
+CLAUDE_MODELS = r"claude-[a-z0-9.-]+"
 
 
 def parse_args(argv):
@@ -48,29 +54,11 @@ def parse_args(argv):
     p.add_argument("--cache-dir", default=str(HOME / ".cache/frostalia/claude-usage"))
     p.add_argument("--min-interval", type=int, default=300, help="seconds between usage requests per account")
     p.add_argument("--offline", action="store_true", help="no network: cached limits and prices only")
+    p.add_argument("--db", default=usage_common.DEFAULT_DB, help="SQLite spending history")
     return p.parse_args(argv)
 
 
-def read_json(path, default=None):
-    try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return default
 
-
-def write_json_atomic(path, data):
-    path = pathlib.Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    # Owner only: usage.json sits in the account store next to the credentials
-    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-        json.dump(data, f, separators=(",", ":"))
-    os.replace(tmp, path)
-
-
-def fingerprint(token):
-    return hashlib.sha256(token.encode()).hexdigest()[:16] if token else ""
 
 
 # --- accounts ---------------------------------------------------------------
@@ -87,7 +75,7 @@ def credentials_info(creds):
 
 
 def discover_accounts(store, claude_dir, claude_json):
-    """Saved claude-account profiles, or the live login when there are none.
+    """Saved account-claude profiles, or the live login when there are none.
 
     Each account: id, uuid, active, credentials (path of the file holding its token)
     and usageCache (where its last usage response is kept, None for the cache dir).
@@ -118,7 +106,7 @@ def parse_limits(payload):
     """Usage payload (or a cached copy) -> [{kind, group, model, percent, resetAt, severity}].
 
     percent is 0-100. The `limits` list carries every window the plan is metered on,
-    model-scoped weeks included; older payloads and claude-account's cache only have
+    model-scoped weeks included; older payloads and account-claude's cache only have
     five_hour / seven_day.
     """
     if not isinstance(payload, dict):
@@ -156,15 +144,6 @@ def parse_limits(payload):
     return rows
 
 
-def retry_after_seconds(value, now):
-    value = (value or "").strip()
-    if value.isdigit():
-        return int(value)
-    try:
-        from email.utils import parsedate_to_datetime
-        return max(0, int(parsedate_to_datetime(value).timestamp() - now))
-    except (TypeError, ValueError):
-        return 0
 
 
 def probe_decision(account, creds, cache, state, now, min_interval, offline):
@@ -208,7 +187,7 @@ def fetch_usage(token, timeout=8):
 
 
 def apply_response(code, body, retry_after, token, cache, state, now, min_interval):
-    """Fold a usage response into (cache, state, status). The cache keeps claude-account's
+    """Fold a usage response into (cache, state, status). The cache keeps account-claude's
     {fetched_at, five_hour, seven_day} shape and adds `limits`."""
     state = dict(state)
     if code == 200 and isinstance(body, dict) and parse_limits(body):
@@ -300,48 +279,12 @@ def transcript_rows(lines):
     return rows
 
 
-def parse_timestamp(value):
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        return int(datetime.datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp())
-    except ValueError:
-        return None
 
 
 def collect_rows(projects_dir, cache_path, since_epoch):
     """Rows of every transcript modified since `since_epoch`, re-reading only changed files."""
-    cache = read_json(cache_path, {}) or {}
-    files = cache.get("files") if cache.get("version") == ROWS_CACHE_VERSION else None
-    files = files or {}
-    fresh = {}
-    rows = []
-    changed = False
-    for path in pathlib.Path(projects_dir).rglob("*.jsonl"):
-        try:
-            st = path.stat()
-        except OSError:
-            continue
-        if st.st_mtime < since_epoch:
-            continue
-        key = str(path)
-        stamp = f"{st.st_size}-{st.st_mtime_ns}"
-        entry = files.get(key)
-        if not entry or entry.get("stamp") != stamp:
-            try:
-                with open(path, encoding="utf-8", errors="replace") as f:
-                    entry = {"stamp": stamp, "rows": transcript_rows(f)}
-            except OSError:
-                continue
-            changed = True
-        fresh[key] = entry
-        rows.extend(entry["rows"])
-    if changed or len(fresh) != len(files):
-        try:
-            write_json_atomic(cache_path, {"version": ROWS_CACHE_VERSION, "files": fresh})
-        except OSError:
-            pass
-    return rows
+    return usage_common.collect_rows(projects_dir, cache_path, since_epoch, transcript_rows)
+
 
 
 def dedupe_rows(rows):
@@ -366,141 +309,16 @@ def dedupe_rows(rows):
 
 # --- prices -----------------------------------------------------------------
 
+# --- prices -----------------------------------------------------------------
+
 def load_prices(cache_path, today, offline):
     """{model: [input, output, cache_read, cache_write] USD per token}, refreshed daily."""
-    cache = read_json(cache_path, None)
-    if cache and (cache.get("updated") == today or offline):
-        return cache.get("models") or {}
-    if offline:
-        return {}
-    try:
-        with urllib.request.urlopen(urllib.request.Request(LITELLM_URL, headers={"User-Agent": "frostalia-shell"}), timeout=10) as r:
-            models = extract_prices(json.loads(r.read()))
-        if models:
-            write_json_atomic(cache_path, {"updated": today, "models": models})
-            return models
-    except (OSError, ValueError):
-        pass
-    return (cache or {}).get("models") or {}
+    return usage_common.load_prices(cache_path, today, offline, CLAUDE_MODELS)
 
 
 def extract_prices(table):
-    models = {}
-    for key, v in (table or {}).items():
-        if not re.fullmatch(r"claude-[a-z0-9.-]+", key) or not isinstance(v, dict):
-            continue
-        inp = v.get("input_cost_per_token")
-        if not isinstance(inp, (int, float)) or inp <= 0:
-            continue
-        models[key] = [inp, v.get("output_cost_per_token") or 0, v.get("cache_read_input_token_cost") or 0, v.get("cache_creation_input_token_cost") or 0]
-    return models
+    return usage_common.extract_prices(table, CLAUDE_MODELS)
 
-
-def model_key(model):
-    """"claude-opus-4-5-20251101" -> "claude-opus-4-5"."""
-    return re.sub(r"-\d{8}$", "", model or "")
-
-
-def model_family(model):
-    parts = model_key(model).split("-")
-    return parts[1] if len(parts) > 2 and parts[0] == "claude" else ""
-
-
-def version_tuple(key):
-    return tuple(int(n) for n in re.findall(r"\d+", key))
-
-
-def price_for(model, prices):
-    """Prices of the model itself, else of the newest priced model of its family."""
-    key = model_key(model)
-    if key in prices:
-        return prices[key]
-    family = model_family(model)
-    if not family:
-        return None
-    same = [k for k in prices if model_family(k) == family and not re.search(r"\d{8}$", k)]
-    return prices[max(same, key=version_tuple)] if same else None
-
-
-# --- aggregation ------------------------------------------------------------
-
-def week_dates(today):
-    monday = today - datetime.timedelta(days=today.weekday())
-    return [monday + datetime.timedelta(days=i) for i in range(7)]
-
-
-def empty_totals():
-    return {"today": 0, "week": 0, "month": 0, "todayCost": 0.0, "weekCost": 0.0, "monthCost": 0.0, "daily": [0] * 7, "dailyCost": [0.0] * 7, "models": {}, "weekSessions": 0}
-
-
-def aggregate(rows, today, prices, tz=None):
-    """Totals per account uuid ("" = not attributed) over the calendar week and month."""
-    dates = week_dates(today)
-    week_start, month_start = dates[0], today.replace(day=1)
-    out = {}
-    sessions = {}
-    for r in rows:
-        day = datetime.datetime.fromtimestamp(r[0], tz).date()
-        if day < min(week_start, month_start) or day > today:
-            continue
-        tokens = r[2] + r[3] + r[4] + r[5]
-        if tokens <= 0:
-            continue
-        t = out.setdefault(r[8], empty_totals())
-        p = price_for(r[1], prices)
-        cost = (r[2] * p[0] + r[3] * p[1] + r[4] * p[2] + r[5] * p[3]) if p else 0.0
-        if day >= month_start:
-            t["month"] += tokens
-            t["monthCost"] += cost
-        if day >= week_start:
-            i = (day - week_start).days
-            t["week"] += tokens
-            t["weekCost"] += cost
-            t["daily"][i] += tokens
-            t["dailyCost"][i] += cost
-            name = model_key(r[1])
-            t["models"][name] = t["models"].get(name, 0) + tokens
-            sessions.setdefault(r[8], set()).add(r[6])
-        if day == today:
-            t["today"] += tokens
-            t["todayCost"] += cost
-    for k, s in sessions.items():
-        out[k]["weekSessions"] = len(s)
-    return out
-
-
-def merge_totals(parts):
-    total = empty_totals()
-    for t in parts:
-        for k in ("today", "week", "month", "todayCost", "weekCost", "monthCost", "weekSessions"):
-            total[k] += t[k]
-        for i in range(7):
-            total["daily"][i] += t["daily"][i]
-            total["dailyCost"][i] += t["dailyCost"][i]
-        for m, v in t["models"].items():
-            total["models"][m] = total["models"].get(m, 0) + v
-    return total
-
-
-def build_report(accounts, totals_by_uuid, today, priced):
-    known = {a["uuid"] for a in accounts if a["uuid"]}
-    if len(accounts) == 1:
-        # One account: every row is its own, attributed or not
-        accounts[0]["tokens"] = merge_totals(totals_by_uuid.values())
-        other = empty_totals()
-    else:
-        for a in accounts:
-            a["tokens"] = totals_by_uuid.get(a["uuid"], empty_totals()) if a["uuid"] else empty_totals()
-        other = merge_totals(t for u, t in totals_by_uuid.items() if u not in known)
-    return {
-        "generatedAtMs": int(time.time() * 1000),
-        "weekStart": week_dates(today)[0].isoformat(),
-        "today": today.isoformat(),
-        "priced": priced,
-        "accounts": accounts,
-        "unattributed": other,
-        "total": merge_totals(totals_by_uuid.values()),
-    }
 
 
 def main(argv=None):
@@ -522,10 +340,11 @@ def main(argv=None):
         except OSError:
             pass
 
-    since = datetime.datetime.combine(min(week_dates(today)[0], today.replace(day=1)), datetime.time()).timestamp()
+    since = datetime.datetime.combine(window_start(today), datetime.time()).timestamp()
     rows = dedupe_rows(collect_rows(pathlib.Path(args.claude_dir) / "projects", cache_dir / "rows.json", since))
     prices = load_prices(cache_dir / "prices.json", today.isoformat(), args.offline)
     report = build_report(report_accounts, aggregate(rows, today, prices), today, bool(prices))
+    record_report(args.db, "claude", rows, report_accounts, today, prices)
     json.dump(report, sys.stdout, separators=(",", ":"))
     sys.stdout.write("\n")
 

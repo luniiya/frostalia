@@ -50,18 +50,15 @@ Rectangle {
     if (!tabRow || !tabRow.children) {
       return;
     }
-    if (!distributeEvenly) {
-      for (var i = 0; i < tabRow.children.length; i++) {
-        var child = tabRow.children[i];
-        child.Layout.fillWidth = true;
-      }
-      return;
-    }
-
     for (var i = 0; i < tabRow.children.length; i++) {
       var child = tabRow.children[i];
+      if (child.compact === true) {
+        child.Layout.fillWidth = false;
+        continue;
+      }
       child.Layout.fillWidth = true;
-      child.Layout.preferredWidth = 1;
+      if (distributeEvenly)
+        child.Layout.preferredWidth = 1;
     }
   }
 

@@ -19,18 +19,18 @@ TestCase {
           },
           {
             tag: "full custom order",
-            order: ["zen", "gemini", "claude", "codex", "openrouter", "copilot"],
-            expected: ["zen", "gemini", "claude", "codex", "openrouter", "copilot"]
+            order: ["zen", "antigravity", "claude", "codex", "openrouter", "copilot"],
+            expected: ["zen", "antigravity", "claude", "codex", "openrouter", "copilot"]
           },
           {
             tag: "partial order appends the rest",
-            order: ["gemini"],
-            expected: ["gemini", "claude", "codex", "copilot", "openrouter", "zen"]
+            order: ["antigravity"],
+            expected: ["antigravity", "claude", "codex", "copilot", "openrouter", "zen"]
           },
           {
             tag: "unknown ids are ignored",
             order: ["nope", "codex"],
-            expected: ["codex", "claude", "copilot", "gemini", "openrouter", "zen"]
+            expected: ["codex", "claude", "copilot", "antigravity", "openrouter", "zen"]
           }
         ];
   }
@@ -48,17 +48,24 @@ TestCase {
               providerId: "codex"
             },
             {
-              providerId: "gemini"
+              providerId: "antigravity"
             }
           ];
-    const sorted = ModelUsageOrder.sortByOrder(items, ["gemini", "claude"], item => item.providerId);
-    compare(sorted.map(item => item.providerId), ["gemini", "claude", "codex"]);
+    const sorted = ModelUsageOrder.sortByOrder(items, ["antigravity", "claude"], item => item.providerId);
+    compare(sorted.map(item => item.providerId), ["antigravity", "claude", "codex"]);
     compare(items[0].providerId, "claude");
   }
 
+  function test_renamed() {
+    compare(ModelUsageOrder.renamed(["zen", "gemini", "claude"], "gemini", "antigravity"), ["zen", "antigravity", "claude"]);
+    // Both ids saved: the renamed one keeps the first place
+    compare(ModelUsageOrder.renamed(["gemini", "claude", "antigravity"], "gemini", "antigravity"), ["antigravity", "claude"]);
+    compare(ModelUsageOrder.renamed(undefined, "gemini", "antigravity"), null);
+  }
+
   function test_moved() {
-    compare(ModelUsageOrder.moved([], 3, 0), ["gemini", "claude", "codex", "copilot", "openrouter", "zen"]);
-    compare(ModelUsageOrder.moved(["zen"], 0, 5), ["claude", "codex", "copilot", "gemini", "openrouter", "zen"]);
+    compare(ModelUsageOrder.moved([], 3, 0), ["antigravity", "claude", "codex", "copilot", "openrouter", "zen"]);
+    compare(ModelUsageOrder.moved(["zen"], 0, 5), ["claude", "codex", "copilot", "antigravity", "openrouter", "zen"]);
   }
 
   function test_movedOutOfRangeIsNoop() {

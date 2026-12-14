@@ -15,6 +15,10 @@ ColumnLayout {
   required property var limit
   // Bubbles for the account in use
   property bool bubbling: false
+  // The three lines under the capsule; the overview card writes its own beside it
+  property bool labels: true
+  property real capsuleWidth: 54
+  property real capsuleHeight: 112
 
   readonly property var view: ModelUsageLogic.limitView(limit, Time.now.getTime())
   readonly property var levels: ModelUsageLogic.gaugeLevels(view)
@@ -36,6 +40,19 @@ ColumnLayout {
                                                                                                                                                      "time": resetClock
                                                                                                                                                    }) : ""].filter(t => t !== "").join("\n")
 
+  // Under the capsule, or beside it on an overview card
+  readonly property string resetText: {
+    if (root.countdown.length > 0)
+      return I18n.tr("model-usage.back-at", {
+                       "time": root.resetClock
+                     });
+    if (root.resetIn === "now")
+      return I18n.tr("model-usage.resets-now");
+    return root.resetIn !== "" ? I18n.tr("model-usage.resets-in", {
+                                           "time": root.resetIn
+                                         }) : " ";
+  }
+
   spacing: Style.marginXXS
 
   HoverHandler {
@@ -44,9 +61,9 @@ ColumnLayout {
 
   NLiquidBattery {
     Layout.alignment: Qt.AlignHCenter
-    Layout.preferredWidth: Math.round(54 * Style.uiScaleRatio)
-    Layout.preferredHeight: Math.round(112 * Style.uiScaleRatio)
-    Layout.bottomMargin: Style.marginXS
+    Layout.preferredWidth: Math.round(root.capsuleWidth * Style.uiScaleRatio)
+    Layout.preferredHeight: Math.round(root.capsuleHeight * Style.uiScaleRatio)
+    Layout.bottomMargin: root.labels ? Style.marginXS : 0
     percentage: root.known ? root.levels.left : 0
     ready: root.known
     charging: root.bubbling
@@ -78,6 +95,7 @@ ColumnLayout {
 
   // Three lines in every gauge, so gauges side by side stay level
   NText {
+    visible: root.labels
     Layout.alignment: Qt.AlignHCenter
     text: root.known ? I18n.tr("model-usage.percent-left", {
                                  "percent": Math.round(root.levels.left)
@@ -88,6 +106,7 @@ ColumnLayout {
   }
 
   NText {
+    visible: root.labels
     Layout.fillWidth: true
     horizontalAlignment: Text.AlignHCenter
     text: ModelUsageService.limitLabel(root.limit)
@@ -97,19 +116,10 @@ ColumnLayout {
   }
 
   NText {
+    visible: root.labels
     Layout.fillWidth: true
     horizontalAlignment: Text.AlignHCenter
-    text: {
-      if (root.countdown.length > 0)
-        return I18n.tr("model-usage.back-at", {
-                         "time": root.resetClock
-                       });
-      if (root.resetIn === "now")
-        return I18n.tr("model-usage.resets-now");
-      return root.resetIn !== "" ? I18n.tr("model-usage.resets-in", {
-                                             "time": root.resetIn
-                                           }) : " ";
-    }
+    text: root.resetText
     pointSize: Style.fontSizeXS
     color: ShellColors.mOnSurfaceVariant
     elide: Text.ElideRight

@@ -7,7 +7,7 @@ import "../../Helpers/ModelUsageOrder.js" as ModelUsageOrder
 import qs.Commons
 import qs.Services.System.ModelUsage
 
-// AI coding assistant usage (Claude Code, Codex, Copilot, Gemini, OpenRouter, Zen)
+// AI coding assistant usage (Claude Code, Codex, Copilot, Antigravity, OpenRouter, Zen)
 // for the ModelUsage bar widget and panel.
 Singleton {
   id: root
@@ -26,9 +26,9 @@ Singleton {
     id: copilot
     enabled: root.cfg.copilotEnabled
   }
-  GeminiProvider {
-    id: gemini
-    enabled: root.cfg.geminiEnabled
+  AntigravityProvider {
+    id: antigravity
+    enabled: root.cfg.antigravityEnabled
   }
   OpenRouterProvider {
     id: openRouter
@@ -41,7 +41,7 @@ Singleton {
     configuredKey: root.cfg.zenApiKey
   }
 
-  readonly property var providers: ModelUsageOrder.sortByOrder([claude, codex, copilot, gemini, openRouter, zen], root.cfg.providerOrder, p => p.providerId)
+  readonly property var providers: ModelUsageOrder.sortByOrder([claude, codex, copilot, antigravity, openRouter, zen], root.cfg.providerOrder, p => p.providerId)
   readonly property var enabledProviders: providers.filter(p => p.enabled)
 
   // Fallback polling in case file watches miss a change

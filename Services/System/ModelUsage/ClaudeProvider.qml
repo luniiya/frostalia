@@ -4,10 +4,11 @@ import Quickshell.Io
 import "../../../Helpers/ModelUsageLogic.js" as ModelUsageLogic
 import qs.Commons
 
-// Claude Code: every account saved by claude-account, one panel column each. The
+// Claude Code: every account saved by account-claude, one panel column each. The
 // data comes from Scripts/python/src/model-usage/claude-usage.py: rate limits from
 // the OAuth usage endpoint (cached per account, at most one request every 5 minutes)
-// and tokens/cost counted from the session transcripts.
+// and tokens/cost counted from the session transcripts. The helper also records the
+// daily spending in the usage history database (see usage_common.py).
 ModelUsageProvider {
   id: root
 
@@ -20,8 +21,12 @@ ModelUsageProvider {
 
   property var report: null
 
-  columns: ModelUsageLogic.claudeColumns(report)
-  totals: ModelUsageLogic.claudeTotals(report)
+  columns: ModelUsageLogic.accountColumns(report)
+  totals: ModelUsageLogic.accountTotals(report)
+  spend: report ? {
+                    "total": report.total,
+                    "priced": report.priced
+                  } : null
 
   Process {
     id: helper
@@ -51,7 +56,7 @@ ModelUsageProvider {
     }
   }
 
-  // An account switch (claude-account use) or a token refresh rewrites this file
+  // An account switch (account-claude use) or a token refresh rewrites this file
   FileView {
     path: root.enabled ? root.resolvePath("~/.claude/.credentials.json") : ""
     watchChanges: true
@@ -74,11 +79,11 @@ ModelUsageProvider {
     if (!r || !r.accounts)
       return;
     report = r;
-    const limits = ModelUsageLogic.claudeActiveLimits(r);
+    const limits = ModelUsageLogic.activeAccountLimits(r);
     primary = limits.primary;
     secondary = limits.secondary;
     const active = r.accounts.find(a => a.active) || r.accounts[0];
-    tierLabel = active ? ModelUsageLogic.claudeTierLabel(active.plan, active.tier) : "";
+    tierLabel = active ? ModelUsageLogic.planLabel(active.plan, active.tier) : "";
     statusText = (active && active.status && primary.percent < 0) ? I18n.tr("model-usage.account-status." + active.status) : "";
     todayTotalTokens = r.total ? r.total.today : 0;
     ready = true;

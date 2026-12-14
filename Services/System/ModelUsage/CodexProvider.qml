@@ -4,20 +4,44 @@ import Quickshell.Io
 import "../../../Helpers/ModelUsageLogic.js" as ModelUsageLogic
 import qs.Commons
 
-// Codex CLI: ~/.codex history, config, auth and the newest session files
+// Codex CLI: every account saved by account-codex, one panel column each. The data
+// comes from Scripts/python/src/model-usage/codex-usage.py: rate limits from the
+// ChatGPT usage endpoint (cached per account) and tokens/cost counted from the session
+// files. The helper also records the daily spending in the usage history database.
 ModelUsageProvider {
   id: root
 
   providerId: "codex"
   providerName: "Codex"
   helpText: I18n.tr("model-usage.help.codex")
+  hasLocalStats: false
   primary: ModelUsageLogic.emptyLimit("weekly")
+  secondary: ModelUsageLogic.emptyLimit("session")
 
-  property string configModel: ""
-  // Newest session files, oldest first; searched backwards for a token_count event
-  property var sessionPaths: []
-  property int sessionIndex: -1
+  property var report: null
 
+  columns: ModelUsageLogic.accountColumns(report)
+  totals: ModelUsageLogic.accountTotals(report)
+  spend: report ? {
+                    "total": report.total,
+                    "priced": report.priced
+                  } : null
+
+  Process {
+    id: helper
+    command: ["python3", Quickshell.shellDir + "/Scripts/python/src/model-usage/codex-usage.py", "--cache-dir", Settings.cacheDir + "codex-usage"]
+    stdout: StdioCollector {
+      onStreamFinished: root.applyReport(text)
+    }
+    stderr: StdioCollector {
+      onStreamFinished: {
+        if (text.trim() !== "")
+          Logger.w("ModelUsage", "codex-usage.py:", text.trim());
+      }
+    }
+  }
+
+  // Today's prompts and sessions, for the bar's "prompts" metric
   FileView {
     id: historyFile
     path: root.enabled ? root.resolvePath("~/.codex/history.jsonl") : ""
@@ -28,100 +52,47 @@ ModelUsageProvider {
       const h = ModelUsageLogic.countTodayHistory(text(), ModelUsageLogic.startOfDayMs(new Date()), "ts", 0.001, "session_id");
       root.todayPrompts = h.prompts;
       root.todaySessions = h.sessions;
-      root.ready = true;
     }
   }
 
+  // An account switch (account-codex use) or a token refresh rewrites this file
   FileView {
-    id: configFile
-    path: root.enabled ? root.resolvePath("~/.codex/config.toml") : ""
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: root.configModel = ModelUsageLogic.codexConfigModel(text())
-  }
-
-  FileView {
-    id: authFile
     path: root.enabled ? root.resolvePath("~/.codex/auth.json") : ""
     watchChanges: true
     printErrors: false
-    onFileChanged: reload()
-    onLoaded: {
-      try {
-        root.tierLabel = JSON.parse(text()).auth_mode || "";
-      } catch (e) {
-        Logger.w("ModelUsage", "Failed to parse Codex auth.json:", e);
-      }
-    }
+    blockAllReads: true
+    onFileChanged: root.refresh()
   }
 
-  FileView {
-    id: sessionFile
-    path: (root.sessionIndex >= 0 && root.sessionIndex < root.sessionPaths.length) ? root.sessionPaths[root.sessionIndex] : ""
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: root.applySession(text())
-    onLoadFailed: root.tryPreviousSession()
-  }
+  onEnabledChanged: refresh()
+  Component.onCompleted: refresh()
 
-  Process {
-    id: sessionLister
-    command: ["find", root.resolvePath("~/.codex/sessions"), "-type", "f", "-name", "*.jsonl"]
-    stdout: StdioCollector {
-      onStreamFinished: {
-        const files = text.trim().split("\n").filter(f => f.endsWith(".jsonl")).sort();
-        root.sessionPaths = files.slice(Math.max(0, files.length - 16));
-        root.sessionIndex = root.sessionPaths.length - 1;
-      }
-    }
-  }
-
-  Timer {
-    interval: 60 * 1000
-    running: root.enabled
-    repeat: true
-    onTriggered: sessionLister.running = true
-  }
-
-  onEnabledChanged: {
-    if (enabled)
-      sessionLister.running = true;
-  }
-
-  Component.onCompleted: {
-    if (enabled)
-      sessionLister.running = true;
-  }
-
-  function applySession(content) {
-    const tokenCount = ModelUsageLogic.codexLastTokenCount(content);
-    if (!tokenCount) {
-      tryPreviousSession();
+  function applyReport(text) {
+    let r = null;
+    try {
+      r = JSON.parse(text);
+    } catch (e) {
+      Logger.w("ModelUsage", "Failed to parse codex-usage.py output:", e);
       return;
     }
-    const usage = ModelUsageLogic.codexUsage(tokenCount, configModel);
-    primary = usage.primary;
-    secondary = usage.secondary;
-    if (usage.todayTotalTokens > 0) {
-      todayTotalTokens = usage.todayTotalTokens;
-      todayTokensByModel = usage.todayTokensByModel;
-      modelUsage = usage.modelUsage;
-    }
-  }
-
-  function tryPreviousSession() {
-    if (sessionIndex > 0)
-      sessionIndex = sessionIndex - 1;
+    if (!r || !r.accounts)
+      return;
+    report = r;
+    const limits = ModelUsageLogic.activeAccountLimits(r);
+    primary = limits.primary;
+    secondary = limits.secondary;
+    const active = r.accounts.find(a => a.active) || r.accounts[0];
+    tierLabel = active ? ModelUsageLogic.planLabel(active.plan, active.tier) : "";
+    statusText = (active && active.status && primary.percent < 0) ? I18n.tr("model-usage.account-status." + active.status) : "";
+    todayTotalTokens = r.total ? r.total.today : 0;
+    ready = true;
   }
 
   function refresh() {
     if (!enabled)
       return;
     historyFile.reload();
-    configFile.reload();
-    authFile.reload();
-    sessionLister.running = true;
+    if (!helper.running)
+      helper.running = true;
   }
 }

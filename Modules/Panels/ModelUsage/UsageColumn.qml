@@ -1,15 +1,22 @@
 import QtQuick
 import QtQuick.Layouts
+import "../../../Helpers/ModelUsageLogic.js" as ModelUsageLogic
 import qs.Commons
+import qs.Services.System
 import qs.Services.UI
 import qs.Widgets
 
-// One column of the AI usage panel: an account (Claude) or a whole provider.
-// See "Pace and columns" in Helpers/ModelUsageLogic.js for the column shape.
+// One column of the AI usage panel: an account (Claude, Codex) or a whole provider.
+// See "Pace and columns" in Helpers/ModelUsageLogic.js for the column shape. The weekly
+// limit is a capsule with its numbers beside it, the other limits slim bars under it
+// (see cardLimits). A compact card (the overview tab) shows only the limits.
 NBox {
   id: root
 
   required property var column
+  property bool compact: false
+
+  readonly property var layout: ModelUsageLogic.cardLimits(column.limits)
 
   // Cached limits older than this say when they were fetched
   readonly property bool staleData: column.fetchedAtMs > 0 && Time.now.getTime() - column.fetchedAtMs > 10 * 60000
@@ -90,43 +97,75 @@ NBox {
       }
     }
 
+    // The weekly capsule with its numbers beside it
     RowLayout {
-      visible: root.column.limits.length > 0
+      visible: !!root.layout.hero
       Layout.fillWidth: true
-      spacing: Style.marginS
+      spacing: Style.marginL
 
-      Repeater {
-        model: root.column.limits
+      UsageGauge {
+        id: weeklyGauge
+        limit: root.layout.hero || ModelUsageLogic.emptyLimit("weekly")
+        bubbling: root.column.active
+        labels: false
+        capsuleWidth: 34
+        capsuleHeight: 64
+        Layout.alignment: Qt.AlignVCenter
+      }
 
-        UsageGauge {
-          required property var modelData
-          limit: modelData
-          bubbling: root.column.active
+      ColumnLayout {
+        Layout.fillWidth: true
+        Layout.alignment: Qt.AlignVCenter
+        spacing: Style.marginXXS
+
+        NText {
+          text: weeklyGauge.known ? I18n.tr("model-usage.percent-left", {
+                                              "percent": Math.round(weeklyGauge.levels.left)
+                                            }) : "—"
+          pointSize: Style.fontSizeL
+          font.weight: Style.fontWeightBold
+          color: weeklyGauge.tone
+        }
+
+        NText {
           Layout.fillWidth: true
-          Layout.preferredWidth: 1
-          Layout.alignment: Qt.AlignTop
+          text: [ModelUsageService.limitLabel(weeklyGauge.limit), weeklyGauge.resetText.trim()].filter(t => t !== "").join(" · ")
+          pointSize: Style.fontSizeXS
+          color: ShellColors.mOnSurfaceVariant
+          elide: Text.ElideRight
         }
       }
     }
 
+    Repeater {
+      model: root.layout.bars
+
+      UsageLimitBar {
+        required property var modelData
+        limit: modelData
+        Layout.fillWidth: true
+      }
+    }
+
     NDivider {
-      visible: root.column.limits.length > 0 && (root.column.tiles.length > 0 || !!root.column.chart)
+      visible: !root.compact && root.column.limits.length > 0 && (root.column.tiles.length > 0 || !!root.column.chart)
       Layout.fillWidth: true
     }
 
     UsageTiles {
-      visible: root.column.tiles.length > 0
+      visible: !root.compact && root.column.tiles.length > 0
       tiles: root.column.tiles
       Layout.fillWidth: true
     }
 
     UsageWeekChart {
-      visible: !!root.column.chart
+      visible: !root.compact && !!root.column.chart
       chart: root.column.chart
       Layout.fillWidth: true
     }
 
     UsageModels {
+      visible: !root.compact
       models: root.column.models
       Layout.fillWidth: true
     }

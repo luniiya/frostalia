@@ -39,6 +39,9 @@ Item {
   // one per account and sets totals to the combined numbers.
   property var columns: [ModelUsageLogic.providerColumn(root)]
   property var totals: null
+  // Spending of every account together, { total, priced } with total in the helpers'
+  // totals shape (see usage_common.py), for the overall tab; null when not counted
+  property var spend: null
 
   function refresh() {
   }

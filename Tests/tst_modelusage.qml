@@ -51,9 +51,19 @@ TestCase {
             e: "Opus 4.5"
           },
           {
-            tag: "two parts",
+            tag: "bare gpt",
             id: "gpt-5",
-            e: "Gpt 5"
+            e: "GPT-5"
+          },
+          {
+            tag: "gpt with variant",
+            id: "gpt-6.3-astra",
+            e: "GPT-6.3 Astra"
+          },
+          {
+            tag: "gpt multi-word variant",
+            id: "gpt-5.1-codex-max",
+            e: "GPT-5.1 Codex Max"
           },
           {
             tag: "single",
@@ -180,10 +190,12 @@ TestCase {
     compare(r.sessions, 1);
   }
 
-  function test_claudeTierLabel() {
-    compare(ModelUsage.claudeTierLabel("max", "default_claude_max_20x"), "Max 20x");
-    compare(ModelUsage.claudeTierLabel("pro", "default_claude_ai"), "Pro");
-    compare(ModelUsage.claudeTierLabel("", ""), "");
+  function test_planLabel() {
+    compare(ModelUsage.planLabel("max", "default_claude_max_20x"), "Max 20x");
+    compare(ModelUsage.planLabel("pro", "default_claude_ai"), "Pro");
+    compare(ModelUsage.planLabel("", ""), "");
+    // Codex: plan_type only
+    compare(ModelUsage.planLabel("plus", ""), "Plus");
   }
 
   // --- pace (daily budget for windows of 2 days or more) ---
@@ -583,21 +595,21 @@ TestCase {
     };
   }
 
-  function test_claudeLimit() {
+  function test_accountLimit() {
     var r = report();
-    var session = ModelUsage.claudeLimit(r.accounts[0].limits[0]);
+    var session = ModelUsage.accountLimit(r.accounts[0].limits[0]);
     compare(session.kind, "session");
     fuzzyCompare(session.percent, 0.63, 1e-9);
     compare(session.resetAt, "2026-12-12T14:40:00.370Z");
-    compare(ModelUsage.claudeLimit(r.accounts[0].limits[1]).kind, "weekly");
-    var scoped = ModelUsage.claudeLimit(r.accounts[1].limits[0]);
+    compare(ModelUsage.accountLimit(r.accounts[0].limits[1]).kind, "weekly");
+    var scoped = ModelUsage.accountLimit(r.accounts[1].limits[0]);
     compare(scoped.kind, "scoped");
     compare(scoped.params.model, "Fable");
     compare(scoped.severity, "high");
   }
 
-  function test_claudeColumns() {
-    var cols = ModelUsage.claudeColumns(report());
+  function test_accountColumns() {
+    var cols = ModelUsage.accountColumns(report());
     compare(cols.length, 2);
     compare(cols[0].title, "luk");
     compare(cols[0].subtitle, "Pro");
@@ -616,39 +628,193 @@ TestCase {
     compare(cols[1].subtitle, "Max 5x");
     compare(cols[1].status, "expired");
     verify(!cols[1].active);
-    compare(ModelUsage.claudeColumns(null), []);
+    compare(ModelUsage.accountColumns(null), []);
   }
 
-  function test_claudeColumns_unpriced() {
+  function test_accountColumns_unpriced() {
     var r = report();
     r.priced = false;
-    var cols = ModelUsage.claudeColumns(r);
+    var cols = ModelUsage.accountColumns(r);
     compare(cols[0].tiles[0].detail, "");
     compare(cols[0].chart.details[4], "");
   }
 
-  function test_claudeTotals() {
-    var t = ModelUsage.claudeTotals(report());
+  function test_accountTotals() {
+    var t = ModelUsage.accountTotals(report());
     compare(t.tiles.map(x => x.value), ["5.0K", "21.0K", "92.0K"]);
     compare(t.models[0].name, "Opus 5.5");
     // One account: its column already says it all
     var single = report();
     single.accounts.pop();
-    compare(ModelUsage.claudeTotals(single), null);
+    compare(ModelUsage.accountTotals(single), null);
   }
 
-  function test_claudeActiveLimits() {
+  function test_activeAccountLimits() {
     var r = report();
-    var l = ModelUsage.claudeActiveLimits(r);
+    var l = ModelUsage.activeAccountLimits(r);
     fuzzyCompare(l.primary.percent, 0.36, 1e-9);
     fuzzyCompare(l.secondary.percent, 0.63, 1e-9);
     // The active account is used even when it is not first
     r.accounts[0].active = false;
     r.accounts[1].active = true;
-    l = ModelUsage.claudeActiveLimits(r);
+    l = ModelUsage.activeAccountLimits(r);
     compare(l.primary.percent, -1);
     compare(l.secondary.percent, -1);
-    compare(ModelUsage.claudeActiveLimits(null).primary.percent, -1);
+    compare(ModelUsage.activeAccountLimits(null).primary.percent, -1);
+  }
+
+  function test_accountLimit_codexWindows() {
+    var session = ModelUsage.accountLimit({
+                                            kind: "session",
+                                            group: "session",
+                                            model: "",
+                                            percent: 93,
+                                            resetAt: "2026-12-14T23:06:24+00:00",
+                                            windowSeconds: 18000
+                                          });
+    compare(session.kind, "session");
+    compare(session.durationMs, 5 * 3600000);
+    fuzzyCompare(session.percent, 0.93, 1e-9);
+    var odd = ModelUsage.accountLimit({
+                                        kind: "window",
+                                        group: "window",
+                                        model: "",
+                                        percent: 10,
+                                        resetAt: "",
+                                        windowSeconds: 3 * 86400
+                                      });
+    compare(odd.kind, "window");
+    compare(odd.params.hours, 72);
+    compare(ModelUsage.limitDurationMs(odd), 3 * 86400000);
+  }
+
+  function test_overallColumns() {
+    var cols = ModelUsage.overallColumns([
+                                           {
+                                             id: "claude",
+                                             name: "Claude Code",
+                                             columns: ModelUsage.accountColumns(report())
+                                           },
+                                           {
+                                             id: "codex",
+                                             name: "Codex",
+                                             columns: [
+                                               {
+                                                 id: "luk",
+                                                 title: "luk",
+                                                 subtitle: ""
+                                               }
+                                             ]
+                                           },
+                                           {
+                                             id: "antigravity",
+                                             name: "Antigravity",
+                                             columns: [
+                                               {
+                                                 id: "gemini",
+                                                 title: "Gemini",
+                                                 subtitle: ""
+                                               }
+                                             ]
+                                           }
+                                         ]);
+    compare(cols.map(c => c.id), ["claude:luk", "claude:narpwa", "codex:luk", "antigravity:gemini"]);
+    compare(cols.map(c => c.subtitle), ["Claude Code · Pro", "Claude Code · Max 5x", "Codex", "Antigravity"]);
+    // Everything else of a card is kept
+    compare(cols[0].tiles.length, 3);
+    verify(cols[0].active);
+    compare(ModelUsage.overallColumns(null), []);
+  }
+
+  function test_cardLimits() {
+    var weekly = {
+      kind: "weekly",
+      percent: 0.3,
+      resetAt: "",
+      params: {}
+    };
+    var scoped = {
+      kind: "scoped",
+      percent: 0.9,
+      resetAt: "",
+      params: {
+        model: "Fable"
+      }
+    };
+    var idle = {
+      kind: "session",
+      percent: 0,
+      resetAt: "",
+      params: {}
+    };
+    // Weekly is the capsule; the session comes first among the bars, even unused
+    var r = ModelUsage.cardLimits([scoped, weekly, idle]);
+    compare(r.hero, weekly);
+    compare(r.bars.length, 2);
+    compare(r.bars[0], idle);
+    compare(r.bars[1], scoped);
+    // Without a weekly limit the first one is the capsule
+    var premium = {
+      kind: "premium",
+      percent: 0.2,
+      resetAt: "",
+      params: {}
+    };
+    var chat = {
+      kind: "chat",
+      percent: 0.1,
+      resetAt: "",
+      params: {}
+    };
+    var c = ModelUsage.cardLimits([premium, null, chat]);
+    compare(c.hero, premium);
+    compare(c.bars, [chat]);
+    var none = ModelUsage.cardLimits(null);
+    compare(none.hero, null);
+    compare(none.bars, []);
+  }
+
+  function test_overallTotals() {
+    var t = ModelUsage.overallTotals([
+                                       {
+                                         total: {
+                                           today: 1000,
+                                           week: 5000,
+                                           month: 9000,
+                                           todayCost: 1,
+                                           weekCost: 5,
+                                           monthCost: 90
+                                         },
+                                         priced: true
+                                       },
+                                       null,
+                                       {
+                                         total: {
+                                           today: 500,
+                                           week: 500,
+                                           month: 1000,
+                                           todayCost: 0.5,
+                                           weekCost: 0.5,
+                                           monthCost: 20
+                                         },
+                                         priced: true
+                                       }
+                                     ]);
+    compare(t.tiles.map(x => x.value), ["1.5K", "5.5K", "10.0K"]);
+    compare(t.tiles.map(x => x.detail), ["$1.50", "$5.50", "$110"]);
+    compare(ModelUsage.overallTotals([null,
+                                      {
+                                        total: null
+                                      }
+                                     ]), null);
+    compare(ModelUsage.overallTotals([
+                                       {
+                                         total: {
+                                           today: 1
+                                         },
+                                         priced: false
+                                       }
+                                     ]).tiles[0].detail, "");
   }
 
   function test_providerColumn() {
@@ -703,106 +869,79 @@ TestCase {
     compare(col.chart.dates[1], "2026-12-11");
   }
 
-  function test_codexConfigModel() {
-    compare(ModelUsage.codexConfigModel('approval = "x"\nmodel = "gpt-5-codex"\n'), "gpt-5-codex");
-    compare(ModelUsage.codexConfigModel(""), "");
-  }
-
-  function test_codexLastTokenCount() {
-    var content = [JSON.stringify({
-                                    type: "event_msg",
-                                    payload: {
-                                      type: "token_count",
-                                      id: 1
-                                    }
-                                  }), JSON.stringify({
-                                                       type: "event_msg",
-                                                       payload: {
-                                                         type: "token_count",
-                                                         id: 2
-                                                       }
-                                                     }), JSON.stringify({
-                                                                          type: "message"
-                                                                        })].join("\n");
-    compare(ModelUsage.codexLastTokenCount(content).id, 2);
-    compare(ModelUsage.codexLastTokenCount(JSON.stringify({
-                                                            type: "token_count",
-                                                            id: 3
-                                                          })).id, 3);
-    compare(ModelUsage.codexLastTokenCount(JSON.stringify({
-                                                            type: "response_item",
-                                                            payload: {
-                                                              type: "event_msg",
-                                                              payload: {
-                                                                type: "token_count",
-                                                                id: 4
-                                                              }
-                                                            }
-                                                          })).id, 4);
-    compare(ModelUsage.codexLastTokenCount("nothing"), null);
-  }
-
-  function test_codexUsage() {
-    var r = ModelUsage.codexUsage({
-                                    rate_limits: {
-                                      primary: {
-                                        used_percent: 30,
-                                        window_minutes: 300,
-                                        resets_at: 1767225600
+  function antigravityReport() {
+    return JSON.stringify({
+                            status: "SUCCESS",
+                            command: {
+                              name: "usage",
+                              data: {
+                                groups: [
+                                  {
+                                    name: "Gemini Models",
+                                    buckets: [
+                                      {
+                                        id: "gemini-weekly",
+                                        window: "weekly",
+                                        remaining_fraction: 0.56,
+                                        reset_time: "2026-12-19T22:59:47Z"
                                       },
-                                      secondary: {
-                                        used_percent: 10,
-                                        window_minutes: 10080
+                                      {
+                                        id: "gemini-5h",
+                                        window: "5h",
+                                        remaining_fraction: 0.82,
+                                        reset_time: "2026-12-14T22:10:13Z"
                                       }
-                                    },
-                                    info: {
-                                      total_token_usage: {
-                                        input_tokens: 100,
-                                        output_tokens: 20,
-                                        cached_input_tokens: 50,
-                                        reasoning_output_tokens: 5
+                                    ]
+                                  },
+                                  {
+                                    name: "Claude and GPT models",
+                                    buckets: [
+                                      {
+                                        id: "3p-weekly",
+                                        window: "weekly",
+                                        remaining_fraction: 1
+                                      },
+                                      {
+                                        id: "3p-5h",
+                                        window: "5h",
+                                        remaining_fraction: 1
                                       }
-                                    }
-                                  }, "gpt-5");
-    fuzzyCompare(r.primary.percent, 0.3, 1e-9);
-    compare(r.primary.kind, "window");
-    compare(r.primary.params.hours, 5);
-    compare(r.primary.resetAt, "2026-01-01T00:00:00.000Z");
-    compare(r.secondary.kind, "weekly");
-    compare(r.todayTotalTokens, 175);
-    compare(r.todayTokensByModel["gpt-5"], 175);
-    compare(r.modelUsage["gpt-5"].outputTokens, 25);
+                                    ]
+                                  }
+                                ]
+                              }
+                            }
+                          });
   }
 
-  function test_codexUsage_noLimits() {
-    var r = ModelUsage.codexUsage({}, "");
-    compare(r.primary.percent, -1);
-    compare(r.secondary.percent, -1);
-    compare(r.todayTotalTokens, 0);
+  function test_parseAntigravityUsage() {
+    var u = ModelUsage.parseAntigravityUsage(antigravityReport());
+    compare(u.groups.map(g => g.id), ["gemini", "3p"]);
+    compare(u.groups.map(g => g.name), ["Gemini", "Claude and GPT"]);
+    var gemini = u.groups[0].limits;
+    compare(gemini.map(l => l.kind), ["weekly", "session"]);
+    fuzzyCompare(gemini[0].percent, 0.44, 1e-9);
+    compare(gemini[0].resetAt, "2026-12-19T22:59:47.000Z");
+    // Untouched quota has no reset time
+    compare(u.groups[1].limits[0].percent, 0);
+    compare(u.groups[1].limits[0].resetAt, "");
+    compare(ModelUsage.parseAntigravityUsage("not json"), null);
+    compare(ModelUsage.parseAntigravityUsage("{\"status\":\"ERROR\"}"), null);
   }
 
-  function test_parseGeminiSessions() {
-    var content = [JSON.stringify({
-                                    type: "user"
-                                  }), JSON.stringify({
-                                                       type: "gemini",
-                                                       model: "gemini-2.5-pro",
-                                                       tokens: {
-                                                         total: 100
-                                                       }
-                                                     }), JSON.stringify({
-                                                                          type: "user"
-                                                                        }), JSON.stringify({
-                                                                                             type: "gemini",
-                                                                                             tokens: {
-                                                                                               total: 50
-                                                                                             }
-                                                                                           }), "{broken"].join("\n");
-    var r = ModelUsage.parseGeminiSessions(content);
-    compare(r.prompts, 2);
-    compare(r.tokens, 150);
-    compare(r.tokensByModel["gemini-2.5-pro"], 100);
-    compare(r.tokensByModel["gemini"], 50);
+  function test_antigravityColumnsAndBar() {
+    var u = ModelUsage.parseAntigravityUsage(antigravityReport());
+    var cols = ModelUsage.antigravityColumns(u, 1234);
+    compare(cols.map(c => c.title), ["Gemini", "Claude and GPT"]);
+    compare(cols[0].limits.length, 2);
+    compare(cols[0].fetchedAtMs, 1234);
+    compare(cols[0].tiles, []);
+    compare(ModelUsage.antigravityColumns(null, 0), []);
+    // The bar follows the group with the least weekly quota left
+    var bar = ModelUsage.antigravityBarLimits(u);
+    fuzzyCompare(bar.primary.percent, 0.44, 1e-9);
+    compare(bar.secondary.kind, "session");
+    compare(ModelUsage.antigravityBarLimits(null).primary.percent, -1);
   }
 
   function test_parseCopilotUsage_paid() {
@@ -1006,7 +1145,7 @@ TestCase {
                                           });
     verify(s.enabled.claude);
     verify(s.enabled.codex);
-    verify(!s.enabled.gemini);
+    verify(!s.enabled.antigravity);
     compare(s.refreshIntervalSec, 300);
     compare(s.zenApiKey, "zk");
     compare(s.openrouterApiKey, "ok");

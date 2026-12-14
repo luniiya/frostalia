@@ -11,10 +11,10 @@ ColumnLayout {
   Layout.fillWidth: true
 
   readonly property var labelKeys: ({
+                                      "antigravity": "panels.system.ai-usage-antigravity-label",
                                       "claude": "panels.system.ai-usage-claude-label",
                                       "codex": "panels.system.ai-usage-codex-label",
                                       "copilot": "panels.system.ai-usage-copilot-label",
-                                      "gemini": "panels.system.ai-usage-gemini-label",
                                       "openrouter": "panels.system.ai-usage-openrouter-label",
                                       "zen": "panels.system.ai-usage-zen-label"
                                     })

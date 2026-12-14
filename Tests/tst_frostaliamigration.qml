@@ -10,6 +10,10 @@ TestCase {
     id: migration
   }
 
+  Migration77 {
+    id: migration77
+  }
+
   function adapter() {
     return {
       bar: {
@@ -125,5 +129,35 @@ TestCase {
     verify(migration.migrate(adapter(), {
                                i: function () {}
                              }, {}));
+  }
+
+  function test_geminiUsageBecomesAntigravity() {
+    var target = {
+      modelUsage: {
+        antigravityEnabled: false,
+        providerOrder: []
+      }
+    };
+    verify(migration77.migrate(target, {
+                                 i: function () {}
+                               }, {
+                                 modelUsage: {
+                                   geminiEnabled: true,
+                                   providerOrder: ["codex", "gemini", "claude"]
+                                 }
+                               }));
+    verify(target.modelUsage.antigravityEnabled);
+    compare(target.modelUsage.providerOrder, ["codex", "antigravity", "claude"]);
+    // Nothing saved for the AI usage: nothing changes
+    var untouched = {
+      modelUsage: {
+        antigravityEnabled: false,
+        providerOrder: []
+      }
+    };
+    verify(migration77.migrate(untouched, {
+                                 i: function () {}
+                               }, {}));
+    verify(!untouched.modelUsage.antigravityEnabled);
   }
 }

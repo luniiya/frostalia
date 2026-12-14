@@ -13,6 +13,8 @@ Item {
   property string icon: ""
   property var tooltipText
   property bool checked: false
+  // Keeps its own width instead of sharing the bar's (an icon-only tab)
+  property bool compact: false
   property int tabIndex: 0
   property real pointSize: Style.fontSizeM
   property bool isFirst: false

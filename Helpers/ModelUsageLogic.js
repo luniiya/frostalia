@@ -9,7 +9,7 @@
 //   kind     label key under "model-usage.limits" (translated by the caller)
 //   params   values for the translated label
 
-var providerIds = ["claude", "codex", "copilot", "gemini", "openrouter", "zen"];
+var providerIds = ["claude", "codex", "copilot", "antigravity", "openrouter", "zen"];
 
 function emptyLimit(kind) {
   return {
@@ -32,10 +32,13 @@ function formatTokenCount(n) {
   return String(n);
 }
 
-// "claude-opus-4-5-20251101" -> "Opus 4.5"
+// "claude-opus-4-5-20251101" -> "Opus 4.5", "gpt-6.3-astra" -> "GPT-6.3 Astra"
 function friendlyModelName(id) {
   if (!id)
     return "Unknown";
+  var gpt = String(id).match(/^gpt-([^-]+)(?:-(.+))?$/);
+  if (gpt)
+    return "GPT-" + gpt[1] + (gpt[2] ? " " + gpt[2].split("-").map(capitalize).join(" ") : "");
   var name = String(id).replace(/^claude-/, "").replace(/-\d{8}$/, "");
   var parts = name.split("-");
   var family = parts[0].charAt(0).toUpperCase() + parts[0].slice(1);
@@ -154,7 +157,8 @@ function countTodayHistory(content, dayStartMs, timeField, timeScale, sessionFie
   };
 }
 
-function claudeTierLabel(subscriptionType, rateLimitTier) {
+// Claude's subscriptionType + rateLimitTier, or Codex's plan_type -> "Max 5x", "Pro", "Plus"
+function planLabel(subscriptionType, rateLimitTier) {
   var match = String(rateLimitTier || "").match(/max_(\d+x)/i);
   if (match)
     return "Max " + match[1];
@@ -163,112 +167,85 @@ function claudeTierLabel(subscriptionType, rateLimitTier) {
   return "";
 }
 
-function codexConfigModel(content) {
-  var match = String(content || "").match(/model\s*=\s*"([^"]+)"/);
-  return match ? match[1] : "";
-}
-
-// The newest token_count event in a Codex session JSONL, or null
-function codexLastTokenCount(content) {
-  var lines = String(content || "").split("\n");
-  for (var i = lines.length - 1; i >= 0; i--) {
-    var line = lines[i].trim();
-    if (!line)
-      continue;
-    var entry;
-    try {
-      entry = JSON.parse(line);
-    } catch (e) {
-      continue;
-    }
-    var p = entry.payload;
-    if (entry.type === "event_msg" && p && p.type === "token_count")
-      return p;
-    if (entry.type === "token_count")
-      return entry;
-    if (entry.type === "response_item" && p && p.type === "event_msg" && p.payload && p.payload.type === "token_count")
-      return p.payload;
+// `agy usage --json` -> { groups: [{ id, name, limits }] } with every bucket as a rate
+// limit (weekly / session), or null when the output is not a usage report
+function parseAntigravityUsage(text) {
+  var data;
+  try {
+    data = typeof text === "string" ? JSON.parse(text) : text;
+  } catch (e) {
+    return null;
   }
-  return null;
-}
-
-function codexLimit(rl, fallbackKind) {
-  if (!rl)
-    return emptyLimit(fallbackKind);
-  var limit = emptyLimit(fallbackKind);
-  limit.percent = Math.max(0, Math.min(1, (rl.used_percent || 0) / 100));
-  if (rl.window_minutes === 10080) {
-    limit.kind = "weekly";
-  } else if (rl.window_minutes) {
-    limit.kind = "window";
-    limit.params = {
-      "hours": Math.round(rl.window_minutes / 60)
-    };
-  }
-  if (rl.resets_at)
-    limit.resetAt = normalizeResetAt(rl.resets_at);
-  return limit;
-}
-
-// token_count event -> limits and token usage
-function codexUsage(tokenCount, configModel) {
-  var limits = tokenCount.rate_limits || {};
-  var result = {
-    "primary": limits.primary ? codexLimit(limits.primary, "weekly") : emptyLimit("weekly"),
-    "secondary": limits.secondary ? codexLimit(limits.secondary, "secondary") : emptyLimit(""),
-    "todayTotalTokens": 0,
-    "todayTokensByModel": {},
-    "modelUsage": {}
-  };
-  var usage = tokenCount.info ? tokenCount.info.total_token_usage : null;
-  if (usage) {
-    var input = usage.input_tokens || 0;
-    var output = usage.output_tokens || 0;
-    var cached = usage.cached_input_tokens || 0;
-    var reasoning = usage.reasoning_output_tokens || 0;
-    var model = configModel || "codex";
-    result.todayTotalTokens = input + output + cached + reasoning;
-    result.todayTokensByModel[model] = result.todayTotalTokens;
-    result.modelUsage[model] = {
-      "inputTokens": input,
-      "outputTokens": output + reasoning,
-      "cacheReadInputTokens": cached,
-      "cacheCreationInputTokens": 0
-    };
-  }
-  return result;
-}
-
-// Concatenated Gemini CLI session JSONL files for today
-function parseGeminiSessions(content) {
-  var lines = String(content || "").split("\n");
-  var prompts = 0;
-  var tokens = 0;
-  var byModel = {};
-  for (var i = 0; i < lines.length; i++) {
-    var line = lines[i].trim();
-    if (!line)
-      continue;
-    var entry;
-    try {
-      entry = JSON.parse(line);
-    } catch (e) {
-      continue;
-    }
-    if (entry.type === "user") {
-      prompts++;
-    } else if (entry.type === "gemini" && entry.tokens) {
-      var t = entry.tokens.total || 0;
-      var model = entry.model || "gemini";
-      tokens += t;
-      byModel[model] = (byModel[model] || 0) + t;
-    }
-  }
+  var groups = data && data.command && data.command.data && data.command.data.groups;
+  if (!Array.isArray(groups))
+    return null;
   return {
-    "prompts": prompts,
-    "tokens": tokens,
-    "tokensByModel": byModel
+    "groups": groups.map(function (g, i) {
+      var buckets = Array.isArray(g.buckets) ? g.buckets : [];
+      var firstId = buckets.length > 0 && buckets[0].id ? String(buckets[0].id) : "";
+      return {
+        "id": firstId.indexOf("-") > 0 ? firstId.substring(0, firstId.indexOf("-")) : "group" + i,
+        "name": String(g.name || "").replace(/\s+models$/i, ""),
+        "limits": buckets.map(function (bucket) {
+          var left = Number(bucket.remaining_fraction);
+          var kind = bucket.window === "weekly" ? "weekly" : (bucket.window === "5h" ? "session" : "window");
+          var hours = parseInt(bucket.window, 10);
+          return {
+            "percent": isFinite(left) ? Math.max(0, Math.min(1, 1 - left)) : -1,
+            "resetAt": normalizeResetAt(bucket.reset_time),
+            "kind": kind,
+            "params": kind === "window" && hours > 0 ? {
+                                                        "hours": hours
+                                                      } : {}
+          };
+        })
+      };
+    })
   };
+}
+
+// One panel column per Antigravity quota group
+function antigravityColumns(usage, fetchedAtMs) {
+  return ((usage && usage.groups) || []).map(function (g) {
+    return {
+      "id": g.id,
+      "title": g.name,
+      "subtitle": "",
+      "active": false,
+      "status": "",
+      "fetchedAtMs": fetchedAtMs || 0,
+      "limits": g.limits,
+      "tiles": [],
+      "chart": null,
+      "models": []
+    };
+  });
+}
+
+// The bar's limits: weekly and session of the group with the least weekly quota left
+function antigravityBarLimits(usage) {
+  var result = {
+    "primary": emptyLimit("weekly"),
+    "secondary": emptyLimit("session")
+  };
+  var best = null;
+  ((usage && usage.groups) || []).forEach(function (g) {
+    var weekly = g.limits.find(function (l) {
+      return l.kind === "weekly";
+    });
+    if (weekly && (!best || weekly.percent > best.weekly.percent))
+      best = {
+        "group": g,
+        "weekly": weekly
+      };
+  });
+  if (!best)
+    return result;
+  result.primary = best.weekly;
+  result.secondary = best.group.limits.find(function (l) {
+    return l.kind === "session";
+  }) || result.secondary;
+  return result;
 }
 
 function capitalize(s) {
@@ -663,8 +640,9 @@ function formatCost(usd) {
   return "$" + n.toFixed(2);
 }
 
-// Row of Scripts/python/src/model-usage/claude-usage.py (percent 0-100) -> limit
-function claudeLimit(row) {
+// Limit row of Scripts/python/src/model-usage/{claude,codex}-usage.py (percent 0-100) -> limit.
+// windowSeconds (Codex) gives the window's length.
+function accountLimit(row) {
   var limit = emptyLimit("weekly");
   if (row.kind === "session")
     limit.kind = "session";
@@ -679,6 +657,13 @@ function claudeLimit(row) {
   limit.percent = normalizeUtilization(row.percent / 100);
   limit.resetAt = normalizeResetAt(row.resetAt);
   limit.severity = row.severity || "normal";
+  if (row.windowSeconds > 0) {
+    limit.durationMs = row.windowSeconds * 1000;
+    if (limit.kind === "window")
+      limit.params = {
+        "hours": Math.round(row.windowSeconds / 3600)
+      };
+  }
   return limit;
 }
 
@@ -730,19 +715,19 @@ function modelList(models) {
   return list;
 }
 
-// Report of claude-usage.py -> one column per account
-function claudeColumns(report) {
+// Report of claude-usage.py or codex-usage.py -> one column per account
+function accountColumns(report) {
   if (!report || !report.accounts)
     return [];
   return report.accounts.map(function (a) {
     return {
       "id": a.id,
       "title": a.id,
-      "subtitle": claudeTierLabel(a.plan, a.tier),
+      "subtitle": planLabel(a.plan, a.tier),
       "active": !!a.active,
       "status": a.status || "",
       "fetchedAtMs": a.fetchedAtMs || 0,
-      "limits": (a.limits || []).map(claudeLimit),
+      "limits": (a.limits || []).map(accountLimit),
       "tiles": tokenTiles(a.tokens, report.priced),
       "chart": weekChart(report.weekStart, report.today, a.tokens, report.priced),
       "models": modelList(a.tokens ? a.tokens.models : {})
@@ -751,7 +736,7 @@ function claudeColumns(report) {
 }
 
 // Combined totals of every account, or null with fewer than two
-function claudeTotals(report) {
+function accountTotals(report) {
   if (!report || !report.accounts || report.accounts.length < 2)
     return null;
   return {
@@ -761,7 +746,7 @@ function claudeTotals(report) {
 }
 
 // The active account's weekly and session limits, for the bar: { primary, secondary }
-function claudeActiveLimits(report) {
+function activeAccountLimits(report) {
   var result = {
     "primary": emptyLimit("weekly"),
     "secondary": emptyLimit("session")
@@ -772,7 +757,7 @@ function claudeActiveLimits(report) {
   }) || accounts[0];
   if (!active)
     return result;
-  var limits = (active.limits || []).map(claudeLimit);
+  var limits = (active.limits || []).map(accountLimit);
   result.primary = limits.find(function (l) {
     return l.kind === "weekly";
   }) || result.primary;
@@ -780,6 +765,75 @@ function claudeActiveLimits(report) {
     return l.kind === "session";
   }) || result.secondary;
   return result;
+}
+
+// --- Overall tab ----------------------------------------------------------------
+
+// Every card of every provider, for the overall tab. groups: [{ id, name, columns }].
+// Account cards get the provider in their subtitle ("Codex · Plus"); a provider's own
+// card is already titled with its name.
+function overallColumns(groups) {
+  var out = [];
+  (groups || []).forEach(function (g) {
+    (g.columns || []).forEach(function (c) {
+      var own = c.title === g.name;
+      out.push(Object.assign({}, c, {
+                               "id": g.id + ":" + c.id,
+                               "subtitle": own ? c.subtitle : (c.subtitle ? g.name + " · " + c.subtitle : g.name)
+                             }));
+    });
+  });
+  return out;
+}
+
+// How a card lays out its limits: { hero, bars }. hero is the account-wide weekly limit
+// (or the first limit when there is none), drawn as the capsule; bars are the others as
+// slim bars, the 5-hour session first, shown even before a session has started.
+function cardLimits(limits) {
+  var list = (limits || []).filter(function (l) {
+    return !!l;
+  });
+  var hero = null;
+  for (var i = 0; i < list.length && !hero; i++) {
+    if (list[i].kind === "weekly")
+      hero = list[i];
+  }
+  if (!hero && list.length > 0)
+    hero = list[0];
+  var rest = list.filter(function (l) {
+    return l !== hero;
+  });
+  var bars = rest.filter(function (l) {
+    return l.kind === "session";
+  }).concat(rest.filter(function (l) {
+    return l.kind !== "session";
+  }));
+  return {
+    "hero": hero,
+    "bars": bars
+  };
+}
+
+// Spending of every subscription together: the today / week / month tiles summed over
+// the providers that count tokens per account. spends: [{ total, priced }] (a report's
+// total), null entries skipped. null when no provider reports spending.
+function overallTotals(spends) {
+  var list = (spends || []).filter(function (x) {
+    return x && x.total;
+  });
+  if (list.length === 0)
+    return null;
+  var sum = {};
+  ["today", "week", "month", "todayCost", "weekCost", "monthCost"].forEach(function (k) {
+    sum[k] = list.reduce(function (acc, x) {
+      return acc + (Number(x.total[k]) || 0);
+    }, 0);
+  });
+  return {
+    "tiles": tokenTiles(sum, list.some(function (x) {
+      return x.priced;
+    }))
+  };
 }
 
 // The single column of a provider without accounts, from its common properties
