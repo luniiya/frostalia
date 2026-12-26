@@ -391,4 +391,20 @@ TestCase {
     fuzzyCompare(BatteryLiquid.bubblePeakOpacity(1), 0.85, 1e-9);
     verify(BatteryLiquid.bubblePeakOpacity(0.5) > 0.4 && BatteryLiquid.bubblePeakOpacity(0.5) < 0.85);
   }
+
+  function test_wavesStepped() {
+    verify(BatteryLiquid.wavesStepped(23));
+    verify(!BatteryLiquid.wavesStepped(120));
+    verify(!BatteryLiquid.wavesStepped(0));
+  }
+
+  function test_advancePhase() {
+    fuzzyCompare(BatteryLiquid.advancePhase(0, 100, 5000), 0.02, 1e-9);
+    fuzzyCompare(BatteryLiquid.advancePhase(0.99, 100, 5000), 0.01, 1e-9);
+    compare(BatteryLiquid.advancePhase(0.5, 100, 0), 0.5);
+    let phase = 0;
+    for (let i = 0; i < 50; i++)
+      phase = BatteryLiquid.advancePhase(phase, 100, 5000);
+    verify(phase < 1e-9 || phase > 1 - 1e-9);
+  }
 }

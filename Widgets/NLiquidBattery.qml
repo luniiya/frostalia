@@ -33,6 +33,45 @@ Item {
   readonly property bool bubbling: charging && animating
   readonly property bool animating: visible && !Settings.data.general.animationDisabled && fraction > 0 && fraction < 1
 
+  // Waves: 0-1 through their cycle, smooth on large gauges, stepped on small ones
+  readonly property bool stepped: animating && BatteryLiquid.wavesStepped(width)
+  readonly property bool smooth: animating && !BatteryLiquid.wavesStepped(width)
+  readonly property int backDuration: charging ? 3800 : 7500
+  readonly property int frontDuration: charging ? 2500 : 5000
+  property real backPhase: 0
+  property real frontPhase: 0
+
+  onSteppedChanged: WaveClock.users += stepped ? 1 : -1
+  Component.onDestruction: {
+    if (stepped)
+      WaveClock.users--;
+  }
+
+  Connections {
+    target: WaveClock
+    enabled: root.stepped
+    function onTick(elapsedMs) {
+      root.backPhase = BatteryLiquid.advancePhase(root.backPhase, elapsedMs, root.backDuration);
+      root.frontPhase = BatteryLiquid.advancePhase(root.frontPhase, elapsedMs, root.frontDuration);
+    }
+  }
+
+  NumberAnimation on backPhase {
+    running: root.smooth
+    from: 0
+    to: 1
+    duration: root.backDuration
+    loops: Animation.Infinite
+  }
+
+  NumberAnimation on frontPhase {
+    running: root.smooth
+    from: 0
+    to: 1
+    duration: root.frontDuration
+    loops: Animation.Infinite
+  }
+
   function polygon(phase) {
     return BatteryLiquid.wavePolygon(wavelength, 2, amplitude, itemHeight, phase).map(p => Qt.point(p.x, p.y));
   }
@@ -85,6 +124,7 @@ Item {
     // Back wave: paler, drifting the other way
     Shape {
       id: backWave
+      x: root.wavelength * (root.backPhase - 1)
       y: liquidLayer.levelY
       width: root.wavelength * 2
       height: root.itemHeight
@@ -98,18 +138,11 @@ Item {
           path: root.polygon(Math.PI / 2)
         }
       }
-
-      NumberAnimation on x {
-        running: root.animating
-        from: -root.wavelength
-        to: 0
-        duration: root.charging ? 3800 : 7500
-        loops: Animation.Infinite
-      }
     }
 
     Shape {
       id: frontWave
+      x: -root.wavelength * root.frontPhase
       y: liquidLayer.levelY
       width: root.wavelength * 2
       height: root.itemHeight
@@ -121,14 +154,6 @@ Item {
         PathPolyline {
           path: root.polygon(0)
         }
-      }
-
-      NumberAnimation on x {
-        running: root.animating
-        from: 0
-        to: -root.wavelength
-        duration: root.charging ? 2500 : 5000
-        loops: Animation.Infinite
       }
     }
 

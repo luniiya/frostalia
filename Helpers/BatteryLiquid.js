@@ -196,3 +196,16 @@ function migrateDisplayMode(sections) {
   }
   return changed ? result : null;
 }
+
+// Small gauges move the wave a fraction of a pixel per frame, too little to see, yet every
+// frame redraws the bar (and re-encodes it for a remote screen): those step on WaveClock.
+function wavesStepped(width) {
+  return width > 0 && width <= 40;
+}
+
+// Position in the wave's cycle (0-1) after elapsedMs more of a cycle lasting durationMs.
+function advancePhase(phase, elapsedMs, durationMs) {
+  if (!(durationMs > 0) || !(elapsedMs > 0))
+    return phase;
+  return (phase + elapsedMs / durationMs) % 1;
+}
