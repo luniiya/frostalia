@@ -361,15 +361,16 @@ function lrclibSearchUrl(title, artist) {
   return "https://lrclib.net/api/search?track_name=" + encodeURIComponent(title) + "&artist_name=" + encodeURIComponent(artist);
 }
 
-// The best synced result of a search: closest in length, within a few seconds
-function pickLrclib(results, duration) {
+// The best synced result of a search: closest in length, within `maxDiff` seconds (4)
+function pickLrclib(results, duration, maxDiff) {
+  const limit = maxDiff !== undefined ? maxDiff : 4;
   let best = null;
   let bestDiff = Infinity;
   for (const r of results || []) {
     if (!r || !r.syncedLyrics)
       continue;
     const diff = duration > 0 && r.duration > 0 ? Math.abs(r.duration - duration) : 0;
-    if (diff <= 4 && diff < bestDiff) {
+    if (diff <= limit && diff < bestDiff) {
       best = r;
       bestDiff = diff;
     }
@@ -394,7 +395,42 @@ function lrclibSearchUrls(title, artist) {
   if (bare !== clean || first !== String(artist || "").trim())
     urls.push(lrclibSearchUrl(bare, first));
   urls.push("https://lrclib.net/api/search?q=" + encodeURIComponent((bare + " " + first).trim()));
+  const halves = bilingualTitle(bare);
+  if (halves)
+    urls.push(lrclibSearchUrl(halves.cjk, first), lrclibSearchUrl(halves.latin, first));
   return urls;
+}
+
+// How far off the length may be when only the title matched, in seconds
+const titleOnlyMaxDiff = 1;
+
+// The last resort for a title given in two languages: its CJK half by any artist, which
+// finds the original of a cover. Not the Latin half ("Butterfly" is a hundred songs), and
+// only with a length to check the results against (titleOnlyMaxDiff).
+function lrclibTitleUrls(title, duration) {
+  const halves = duration > 0 ? bilingualTitle(lookupTitle(title)) : null;
+  return halves ? ["https://lrclib.net/api/search?track_name=" + encodeURIComponent(halves.cjk)] : [];
+}
+
+// "夜に駆ける - Racing into the Night" to its halves, { cjk, latin }, in either order;
+// null for any other title
+function bilingualTitle(title) {
+  const m = /^(.+?)(?:\s+[-–—\/|]\s+|\s*[／｜]\s*)(.+)$/.exec(String(title || "").trim());
+  if (!m)
+    return null;
+  const cjk = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
+  const isLatin = s => /[a-z]/i.test(s) && !cjk.test(s);
+  if (cjk.test(m[1]) && isLatin(m[2]))
+    return {
+      "cjk": m[1],
+      "latin": m[2]
+    };
+  if (cjk.test(m[2]) && isLatin(m[1]))
+    return {
+      "cjk": m[2],
+      "latin": m[1]
+    };
+  return null;
 }
 
 // A title without its featured artists: "Song (feat. X)" → "Song"

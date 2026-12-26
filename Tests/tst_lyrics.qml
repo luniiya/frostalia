@@ -373,6 +373,77 @@ TestCase {
     compare(Lyrics.lrclibSearchUrls("Idol", "YOASOBI").length, 2);
   }
 
+  function test_bilingualTitle_data() {
+    return [
+          {
+            "tag": "japanese first",
+            "title": "アンノウン・マザーグース - Unknown Mother-Goose",
+            "cjk": "アンノウン・マザーグース",
+            "latin": "Unknown Mother-Goose"
+          },
+          {
+            "tag": "english first",
+            "title": "Racing into the Night / 夜に駆ける",
+            "cjk": "夜に駆ける",
+            "latin": "Racing into the Night"
+          },
+          {
+            "tag": "korean",
+            "title": "봄날 - Spring Day",
+            "cjk": "봄날",
+            "latin": "Spring Day"
+          },
+          {
+            "tag": "one language",
+            "title": "Song - Remix",
+            "cjk": null
+          },
+          {
+            "tag": "both halves japanese",
+            "title": "夜に駆ける - 春を告げる",
+            "cjk": null
+          },
+          {
+            "tag": "no separator",
+            "title": "KICK BACK 米津",
+            "cjk": null
+          }
+        ];
+  }
+
+  function test_bilingualTitle(data) {
+    const halves = Lyrics.bilingualTitle(data.title);
+    if (data.cjk === null) {
+      compare(halves, null);
+      return;
+    }
+    compare(halves.cjk, data.cjk);
+    compare(halves.latin, data.latin);
+  }
+
+  function test_bilingual_titles_search_each_half_then_the_title_alone() {
+    const title = "夜に駆ける - Racing into the Night";
+    const urls = Lyrics.lrclibSearchUrls(title, "Ado");
+    compare(urls.length, 4);
+    compare(urls[2], Lyrics.lrclibSearchUrl("夜に駆ける", "Ado"));
+    compare(urls[3], Lyrics.lrclibSearchUrl("Racing into the Night", "Ado"));
+    compare(Lyrics.lrclibTitleUrls(title, 261), ["https://lrclib.net/api/search?track_name=" + encodeURIComponent("夜に駆ける")]);
+    // Nothing to check the result against, or a title in one language
+    compare(Lyrics.lrclibTitleUrls(title, 0), []);
+    compare(Lyrics.lrclibTitleUrls("Idol", 213), []);
+  }
+
+  function test_pickLrclib_stricter_length() {
+    const results = [
+            {
+              "duration": 282,
+              "syncedLyrics": "[00:01.00]a"
+            }
+          ];
+    compare(Lyrics.pickLrclib(results, 279).duration, 282);
+    compare(Lyrics.pickLrclib(results, 279, Lyrics.titleOnlyMaxDiff), null);
+  }
+
   function test_cleanTitle() {
     compare(Lyrics.cleanTitle("Idol (Official Music Video)"), "Idol");
     compare(Lyrics.cleanTitle("Killer neuron【MV】"), "Killer neuron");

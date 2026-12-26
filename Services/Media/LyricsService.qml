@@ -200,19 +200,22 @@ Singleton {
         return finishLrclib(key, {
                               "instrumental": true
                             });
-      searchLrclib(key, Lyrics.lrclibSearchUrls(title, artist), duration);
+      searchLrclib(key, Lyrics.lrclibSearchUrls(title, artist), duration, undefined, () => {
+        searchLrclib(key, Lyrics.lrclibTitleUrls(title, duration), duration, Lyrics.titleOnlyMaxDiff);
+      });
     });
   }
 
-  // Try each search in turn until one has synced lyrics of the right length
-  function searchLrclib(key, urls, duration) {
+  // Try each search in turn until one has synced lyrics of the right length (within
+  // `maxDiff` seconds); `otherwise` runs when none has
+  function searchLrclib(key, urls, duration, maxDiff, otherwise) {
     if (urls.length === 0)
-      return finishLrclib(key, null, true);
+      return otherwise ? otherwise() : finishLrclib(key, null, true);
     request(urls[0], (status, results) => {
-      const found = status === 200 ? Lyrics.pickLrclib(results, duration) : null;
+      const found = status === 200 ? Lyrics.pickLrclib(results, duration, maxDiff) : null;
       if (found || !Lyrics.lrclibSettled(status))
         return finishLrclib(key, found, Lyrics.lrclibSettled(status));
-      searchLrclib(key, urls.slice(1), duration);
+      searchLrclib(key, urls.slice(1), duration, maxDiff, otherwise);
     });
   }
 
