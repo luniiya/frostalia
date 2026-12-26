@@ -49,6 +49,9 @@ PanelWindow {
   readonly property string wanted: WallpaperService.displayPathFor(screenName)
   property string shown: ""
 
+  // A fullscreen window hides this screen's wallpaper: animated ones stop meanwhile
+  readonly property bool covered: !!screen && WebWallpaperService.paused.indexOf(Math.round(screen.x) + "," + Math.round(screen.y)) !== -1
+
   // 0 at the start of a change, 1 once it has finished (only blendAnim writes it)
   property real progress: 1.0
   // The style this change plays and its rolled parameters, fixed when the change starts
@@ -136,6 +139,8 @@ PanelWindow {
       if (done && slot === win.currentSlot)
         win.slotReady();
     });
+    slot.video = Qt.binding(() => WallpaperService.videoFor(file));
+    slot.videoPaused = Qt.binding(() => win.covered);
     bindRole(slot);
     return slot;
   }

@@ -5,6 +5,12 @@ import QtQuick
 // for a reassigned `source` to (maybe) free. After SekaiPop's WallpaperTextureSlot
 // (github.com/Blapples/SekaiPop, GPL-3.0).
 Image {
+  id: slot
+
+  // The moving version of an animated wallpaper once there is one, "" otherwise
+  property string video: ""
+  property bool videoPaused: false
+
   anchors.fill: parent
   fillMode: Image.PreserveAspectCrop
   asynchronous: true
@@ -18,4 +24,13 @@ Image {
   // Only while a transition samples it as a texture (WallpaperLayer.bindRole)
   layer.enabled: false
   layer.smooth: true
+
+  Loader {
+    anchors.fill: parent
+    active: slot.video !== "" && slot.status === Image.Ready
+    sourceComponent: WallpaperVideo {
+      file: slot.video
+      paused: slot.videoPaused
+    }
+  }
 }

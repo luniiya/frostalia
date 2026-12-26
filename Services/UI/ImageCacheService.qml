@@ -4,6 +4,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
+import "../../Helpers/AnimatedWallpaper.js" as AnimatedWallpaper
 import "../../Helpers/StillFrame.js" as StillFrame
 import "../../Helpers/sha256.js" as Checksum
 import qs.Commons
@@ -180,6 +181,21 @@ Singleton {
 
       processRequest(cacheKey, cachedPath, sourcePath, callback, function () {
         startScreenWallpaperProcessing(sourcePath, cachedPath, width, height, cacheKey, !!background);
+      });
+    });
+  }
+
+  // The animated wallpaper as a video cut to the screen (Helpers/AnimatedWallpaper.js), or
+  // "" if it can't be made
+  function getScreenVideo(sourcePath, width, height, callback) {
+    getMtime(sourcePath, function (mtime) {
+      const cacheKey = Checksum.sha256("video:" + sourcePath + "@" + width + "x" + height + "@" + (mtime || "unknown"));
+      const cachedPath = wpScreenDir + cacheKey + ".mp4";
+
+      processRequest(cacheKey, cachedPath, sourcePath, function (file, cached) {
+        callback(cached ? file : "");
+      }, function () {
+        runProcess(AnimatedWallpaper.convertCommand(sourcePath, cachedPath, width, height), cacheKey, cachedPath, sourcePath);
       });
     });
   }

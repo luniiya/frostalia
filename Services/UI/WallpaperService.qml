@@ -4,6 +4,8 @@ import Qt.labs.folderlistmodel
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "../../Helpers/AnimatedWallpaper.js" as AnimatedWallpaper
+import "../../Helpers/StillFrame.js" as StillFrame
 import "../../Helpers/SystemWallpaper.js" as SystemWallpaper
 import "../../Helpers/WallpaperRenderer.js" as WallpaperRenderer
 import "../../Helpers/WebWallpaper.js" as WebWallpaper
@@ -112,6 +114,24 @@ Singleton {
   // Transition style of the last change; screens switching together share it
   property string lastStyle: ""
   property double styleRolledAt: 0
+
+  // Videos of animated wallpapers: { still copy in displayPaths: video }. Made only for a
+  // picture that is shown; until one is ready the still is what you see.
+  property var videos: ({})
+
+  function videoFor(file) {
+    return videos[file] || "";
+  }
+
+  function animate(path, still, size, token) {
+    if (!StillFrame.isGif(path))
+      return;
+    ImageCacheService.getScreenVideo(path, size.width, size.height, function (video) {
+      if (!video || token !== root.applyToken)
+        return;
+      root.videos = AnimatedWallpaper.withVideo(root.videos, still, video, Object.keys(root.displayPaths).map(s => root.displayPaths[s]).concat(Object.keys(root.videos).slice(-2)));
+    });
+  }
 
   function displayPathFor(screenName) {
     return displayPaths[screenName] || "";
@@ -293,6 +313,7 @@ Singleton {
         if (token !== root.applyToken)
           return;
         root.screenReady(name, cached || path, path, !!again);
+        root.animate(path, cached || path, size, token);
       });
     }
   }
