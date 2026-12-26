@@ -74,6 +74,56 @@ function modeIndex(mode) {
   return Math.max(0, modes.indexOf(mode));
 }
 
+// What a restart must not lose, as JSON. Only changes when the user does something (or a
+// phase ends), not every second: running timers are kept by when they started or end.
+function snapshot(state) {
+  const pm = state.pmState;
+  return JSON.stringify({
+    mode: state.timerMode,
+    countdown: state.cdRunning ? { start: state.cdStartTimestamp, total: state.cdTotalSeconds } : { remaining: state.cdRemainingSeconds, total: state.cdTotalSeconds, ringing: state.cdSoundPlaying },
+    stopwatch: state.swRunning ? { start: state.swStartTimestamp, before: state.swPausedAt } : { elapsed: state.swElapsedSeconds },
+    pomodoro: !pm ? null : (pm.running ? { phase: pm.phase, deadline: pm.deadline } : { phase: pm.phase, remainingMs: pm.remainingMs })
+  });
+}
+
+function count(value) {
+  return typeof value === "number" && isFinite(value) ? Math.max(0, value) : 0;
+}
+
+// The main instance's fields from a snapshot, at `now` (ms); null without a usable one.
+// A countdown that ended meanwhile comes back at 0 and running, so it rings right away.
+function restore(text, now) {
+  let saved = null;
+  try {
+    saved = JSON.parse(text);
+  } catch (e) {}
+  if (!saved || typeof saved !== "object")
+    return null;
+  const seconds = Math.floor(now / 1000);
+  const cd = saved.countdown || {};
+  const sw = saved.stopwatch || {};
+  const pm = saved.pomodoro;
+  const cdRunning = count(cd.start) > 0;
+  const swRunning = count(sw.start) > 0;
+  const out = {
+    timerMode: modeAt(modeIndex(saved.mode)),
+    cdRunning: cdRunning || cd.ringing === true,
+    cdStartTimestamp: cdRunning ? cd.start : (cd.ringing === true ? seconds - count(cd.total) : 0),
+    cdTotalSeconds: count(cd.total),
+    cdRemainingSeconds: cdRunning ? Math.max(0, count(cd.total) - Math.max(0, seconds - cd.start)) : count(cd.remaining),
+    swRunning: swRunning,
+    swStartTimestamp: swRunning ? sw.start : 0,
+    swPausedAt: swRunning ? count(sw.before) : count(sw.elapsed),
+    swElapsedSeconds: swRunning ? count(sw.before) + Math.max(0, seconds - sw.start) : count(sw.elapsed),
+    pmState: null
+  };
+  if (pm && (pm.phase === "work" || pm.phase === "break")) {
+    const running = count(pm.deadline) > 0;
+    out.pmState = { phase: pm.phase, running: running, remainingMs: running ? Math.max(0, pm.deadline - now) : count(pm.remainingMs), deadline: running ? pm.deadline : 0 };
+  }
+  return out;
+}
+
 function nextMode(mode) {
   return modeAt((modeIndex(mode) + 1) % modes.length);
 }

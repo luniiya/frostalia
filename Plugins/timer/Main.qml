@@ -74,6 +74,25 @@ Item {
   readonly property bool timerStopwatchMode: timerMode === "stopwatch"
   readonly property bool timerPomodoroMode: timerMode === "pomodoro"
 
+  // Kept over a shell restart or reload, gone after a reboot (SessionState)
+  property bool sessionReady: false
+  readonly property string sessionSnapshot: TimerLogic.snapshot(root)
+  onSessionSnapshotChanged: {
+    if (sessionReady)
+      SessionState.set("timer", sessionSnapshot);
+  }
+
+  function restoreSession() {
+    const saved = TimerLogic.restore(SessionState.get("timer"), Date.now());
+    if (saved) {
+      for (const key in saved)
+        root[key] = saved[key];
+      if (pmRunning)
+        studyLastTimestamp = Date.now();
+    }
+    sessionReady = true;
+  }
+
   property var studySecondsByDay: ({})
   property real studyLastTimestamp: 0
   property real studyLastSaved: 0
@@ -111,8 +130,14 @@ Item {
   readonly property int pmRemainingSeconds: Math.ceil((pmState ? pmState.remainingMs : pmWorkMinutes * 60000) / 1000)
   readonly property int pmTotalSeconds: Pomodoro.duration(pmPhase, pmWorkMinutes, pmBreakMinutes) / 1000
 
-  onPmWorkMinutesChanged: pomodoroReset()
-  onPmBreakMinutesChanged: pomodoroReset()
+  onPmWorkMinutesChanged: {
+    if (sessionReady)
+      pomodoroReset();
+  }
+  onPmBreakMinutesChanged: {
+    if (sessionReady)
+      pomodoroReset();
+  }
 
   function setPomodoroDuration(phase, value) {
     if (!pluginApi)
@@ -227,6 +252,7 @@ Item {
     studySecondsByDay = Object.assign({}, pluginApi?.pluginSettings?.studySecondsByDay || {});
     studyReady = true;
     studyLastSaved = Date.now();
+    restoreSession();
     // Sync start
     var now = new Date();
     var msUntilNextSecond = 1000 - now.getMilliseconds();

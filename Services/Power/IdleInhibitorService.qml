@@ -3,6 +3,7 @@ pragma Singleton
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "../../Helpers/SessionState.js" as SessionLogic
 import qs.Commons
 import qs.Services.UI
 
@@ -20,6 +21,19 @@ Singleton {
 
   function init() {
     Logger.i("IdleInhibitor", "Service started");
+    // Still on from before a shell restart
+    const saved = SessionLogic.restoreKeepAwake(SessionState.get("keepAwake"), Date.now());
+    if (saved && addInhibitor("manual", "Manually activated by user")) {
+      timeout = saved.timeout;
+      if (timeout !== null)
+        inhibitorTimeout.start();
+    }
+    remember();
+  }
+
+  // Keep a manual "keep awake" over a shell restart
+  function remember() {
+    SessionState.set("keepAwake", SessionLogic.keepAwake(activeInhibitors.includes("manual"), timeout, Date.now()));
   }
 
   // Add an inhibitor
@@ -85,7 +99,8 @@ Singleton {
     if (!isInhibited)
       return;
 
-    if (!nativeInhibitorAvailable && inhibitorProcess.running) {
+    // Checked even with a native inhibitor, which may have shown up after the process started
+    if (inhibitorProcess.running) {
       inhibitorProcess.signal(15); // SIGTERM
     }
 
@@ -185,9 +200,15 @@ Singleton {
       ToastService.showNotice(I18n.tr("tooltips.keep-awake"), I18n.tr("common.disabled"), "keep-awake-off");
       Logger.i("IdleInhibitor", "Manual inhibition disabled");
     }
+    remember();
   }
 
   function addManualInhibitor(timeoutSec) {
+    applyManualInhibitor(timeoutSec);
+    remember();
+  }
+
+  function applyManualInhibitor(timeoutSec) {
     if (!activeInhibitors.includes("manual")) {
       addInhibitor("manual", "Manually activated by user");
       ToastService.showNotice(I18n.tr("tooltips.keep-awake"), I18n.tr("common.enabled"), "keep-awake-on");
