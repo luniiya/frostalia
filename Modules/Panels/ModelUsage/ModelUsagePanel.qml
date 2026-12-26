@@ -253,9 +253,12 @@ SmartPanel {
             }
           }
 
-          RowLayout {
+          // Cards wrap onto more rows when the panel is narrower than they need
+          GridLayout {
             Layout.fillWidth: true
-            spacing: Style.marginM
+            columns: ModelUsageLogic.gridColumns(details.width, details.p ? details.p.columns.length : 0, Math.round(260 * Style.uiScaleRatio), Style.marginM)
+            columnSpacing: Style.marginM
+            rowSpacing: Style.marginM
 
             Repeater {
               model: details.p ? details.p.columns : []

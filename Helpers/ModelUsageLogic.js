@@ -445,6 +445,15 @@ function clampIndex(index, count) {
   return index;
 }
 
+// How many cards fit side by side in `width`; the rest wrap onto more rows so a
+// narrow panel (vertical bar, small screen) scrolls instead of squeezing the gauges
+function gridColumns(width, count, minCardWidth, spacing) {
+  if (count <= 1 || !(width > 0))
+    return 1;
+  var fit = Math.floor((width + spacing) / (minCardWidth + spacing));
+  return Math.max(1, Math.min(count, fit));
+}
+
 // Sorted object entries as [{ key, value }] for repeaters
 function entries(obj) {
   var result = [];

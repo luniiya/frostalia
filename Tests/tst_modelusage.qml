@@ -1107,6 +1107,51 @@ TestCase {
     compare(ModelUsage.clampIndex(1, 0), 0);
   }
 
+  function test_gridColumns_data() {
+    return [
+          {
+            tag: "wide fits all",
+            width: 640,
+            count: 2,
+            cols: 2
+          },
+          {
+            tag: "narrow wraps",
+            width: 420,
+            count: 2,
+            cols: 1
+          },
+          {
+            tag: "never more than cards",
+            width: 2000,
+            count: 2,
+            cols: 2
+          },
+          {
+            tag: "no cards",
+            width: 500,
+            count: 0,
+            cols: 1
+          },
+          {
+            tag: "unknown width",
+            width: 0,
+            count: 3,
+            cols: 1
+          },
+          {
+            tag: "exact fit",
+            width: 2 * 260 + 12,
+            count: 3,
+            cols: 2
+          }
+        ];
+  }
+
+  function test_gridColumns(data) {
+    compare(ModelUsage.gridColumns(data.width, data.count, 260, 12), data.cols);
+  }
+
   function test_entriesSorted() {
     compare(ModelUsage.entries({
                                  b: 1,
